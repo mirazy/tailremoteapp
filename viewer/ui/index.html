@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TailRemote Viewer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #131a26;
+      --border: #222d40;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at top, #142038 0%, var(--bg) 60%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: min(520px, 92vw);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.02em; }
+    .sub { margin: 0 0 22px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+    label.field { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+    input[type="text"] {
+      width: 100%; padding: 11px 13px; border-radius: 10px;
+      border: 1px solid var(--border); background: #0d131d; color: var(--text);
+      font-size: 14px; outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--accent); }
+    .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 16px 0; }
+    .preset {
+      padding: 10px 8px; border-radius: 10px; border: 1px solid var(--border);
+      background: #0d131d; color: var(--text); font-size: 13px; cursor: pointer;
+      text-align: center; transition: all 0.15s ease;
+    }
+    .preset.active { border-color: var(--accent); background: rgba(59, 130, 246, 0.15); font-weight: 600; }
+    .options {
+      display: flex; flex-direction: column; gap: 10px; margin: 16px 0 20px;
+      padding: 14px; background: #0d131d; border: 1px solid var(--border);
+      border-radius: 10px; font-size: 13.5px;
+    }
+    .options label { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+    button.primary {
+      width: 100%; padding: 12px; border: none; border-radius: 10px;
+      background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
+      cursor: pointer; transition: background 0.15s ease;
+    }
+    button.primary:hover { background: var(--accent-hover); }
+    .hint { margin-top: 14px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .saved { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
+    .saved-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .chip {
+      padding: 6px 10px; border-radius: 8px; background: #0d131d;
+      border: 1px solid var(--border); color: var(--text); font-size: 12.5px; cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); }
+    .error { margin-top: 10px; color: #f87171; font-size: 13px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>TailRemote Viewer</h1>
+    <p class="sub">
+      Windows 저수준 키보드 후킹(WH_KEYBOARD_LL)으로 <strong>Win / Super / Alt+Tab / Alt+F4</strong>를
+      원격 Linux·macOS 호스트로 직접 전달합니다.
+    </p>
+
+    <label class="field" for="hostUrl">호스트 주소 (Tailscale 또는 LAN, 포트 7443)</label>
+    <input id="hostUrl" type="text" placeholder="my-linux.ts.net:7443" autocomplete="off" />
+
+    <label class="field" style="margin-top:16px;">원격 호스트 OS 프리셋</label>
+    <div class="presets">
+      <button type="button" class="preset active" data-preset="linux">Linux / Hyprland</button>
+      <button type="button" class="preset" data-preset="macos">macOS (⌘)</button>
+      <button type="button" class="preset" data-preset="windows">Windows</button>
+    </div>
+
+    <div class="options">
+      <label>
+        <input id="captureOnConnect" type="checkbox" checked />
+        연결 시 즉시 시스템 키 캡처 활성화 (Win / Super / Alt+Tab)
+      </label>
+      <label>
+        <input id="swapCtrlWin" type="checkbox" />
+        Win ↔ Ctrl 스왑 (Windows에서 macOS ⌘C/⌘V 스타일 사용 시)
+      </label>
+    </div>
+
+    <button id="connectBtn" class="primary">연결하기</button>
+    <div id="error" class="error"></div>
+
+    <div class="hint">
+      • <strong>탈출/토글 단축키:</strong> 세션 창에서 <code>Right Ctrl</code>을 빠르게 두 번 누르면 키 캡처가 ON/OFF 전환됩니다.<br />
+      • 창 포커스가 풀리면 모든 수정키(Meta/Alt/Ctrl)가 자동 해제됩니다.
+    </div>
+
+    <div class="saved" id="savedSection" hidden>
+      <label class="field">최근 연결한 호스트</label>
+      <div class="saved-list" id="savedList"></div>
+    </div>
+  </div>
+
+  <script>
+    const invoke = window.__TAURI__?.core?.invoke;
+    const hostInput = document.getElementById('hostUrl');
+    const captureCheck = document.getElementById('captureOnConnect');
+    const swapCheck = document.getElementById('swapCtrlWin');
+    const connectBtn = document.getElementById('connectBtn');
+    const errorEl = document.getElementById('error');
+    const savedSection = document.getElementById('savedSection');
+    const savedList = document.getElementById('savedList');
+
+    const STORAGE_KEY = 'tailremote.viewer.recentHosts';
+
+    document.querySelectorAll('.preset').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.preset').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        swapCheck.checked = btn.dataset.preset === 'macos';
+      });
+    });
+
+    function loadRecent() {
+      try {
+        const list = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+        savedList.innerHTML = '';
+        savedSection.hidden = list.length === 0;
+        list.forEach((url) => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'chip';
+          chip.textContent = url.replace(/^https?:\/\//, '');
+          chip.onclick = () => {
+            hostInput.value = url;
+            connect();
+          };
+          savedList.appendChild(chip);
+        });
+      } catch {}
+    }
+
+    function saveRecent(url) {
+      try {
+        const prev = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+        const next = [url, ...prev.filter((x) => x !== url)].slice(0, 6);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        loadRecent();
+      } catch {}
+    }
+
+    async function connect() {
+      errorEl.textContent = '';
+      const raw = hostInput.value.trim();
+      if (!raw) {
+        errorEl.textContent = '호스트 주소를 입력해 주세요 (예: machine.ts.net:7443)';
+        return;
+      }
+      const scheme = 'https:' + '//';
+      const url = /^https?:\/\//i.test(raw) ? raw : scheme + raw;
+      if (!invoke) {
+        errorEl.textContent = 'Tauri 런타임 환경에서 실행해 주세요 (npm run tauri dev)';
+        return;
+      }
+      try {
+        saveRecent(url);
+        await invoke('connect_host', {
+          url,
+          captureOnConnect: captureCheck.checked,
+          swapCtrlWin: swapCheck.checked,
+        });
+      } catch (e) {
+        errorEl.textContent = String(e);
+      }
+    }
+
+    connectBtn.addEventListener('click', connect);
+    hostInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') connect();
+    });
+
+    loadRecent();
+  </script>
+</body>
+</html>
