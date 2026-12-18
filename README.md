@@ -1,81 +1,89 @@
 # TailRemote Desktop
 
-[TailRemote](https://github.com/LewisOrton/tailremote)의 브라우저 기반 원격 데스크톱 클라이언트를 **Tauri v2 데스크톱 앱**으로 감싸고, **Windows HID Raw Input (`RIDEV_NOHOTKEYS`)** 기반 키 캡처, **다중 원격 연결**, **시스템 트레이 상주**, **TailRemote Remote Unlock Service 자동 설치** 및 **Tailscale 로그인 · 기기 관리 · QR 연결 허브**를 추가한 프로젝트입니다.
+**English** | [한국어](README.ko.md)
 
-> **원본 프로젝트 (Upstream):** https://github.com/LewisOrton/tailremote
+A **Tauri v2 desktop wrapper** around [TailRemote](https://github.com/LewisOrton/tailremote) that adds **Windows HID Raw Input (`RIDEV_NOHOTKEYS`)** OS-level key capture, **multi-session remote windows**, **system tray persistence**, **automatic TailRemote Remote Unlock Service installation**, and a **Tailscale login, device hub, and QR code launcher**.
 
-## 배경 및 목적
+> **Upstream Project:** https://github.com/LewisOrton/tailremote
 
-기존 TailRemote는 브라우저만으로 120fps 하드웨어 HEVC WebRTC 원격 제어가 가능하지만, 브라우저 보안 제약으로 인해 **`Win` / `Super`, `Alt+Tab`, `Alt+F4`** 같은 OS 예약 키가 로컬 Windows에 가로채져 원격 호스트(Linux · macOS 등)로 전달되지 않는 한계가 있습니다.
+## Motivation
 
-이 저장소는 기존 TailRemote 호스트와 `web/` 클라이언트를 수정 없이 활용하면서, **창모드와 전체화면 모두에서 `Win` / `Super` 키가 원격 호스트로 직접 전달**되도록 Windows 주력 데스크톱 뷰어(`viewer/`)를 제공합니다.
+TailRemote delivers 120fps hardware-accelerated HEVC WebRTC remote desktop directly in the browser, but browser security restrictions prevent OS-reserved keys—such as **`Win` / `Super`, `Alt+Tab`, and `Alt+F4`**—from reaching remote hosts (Linux, macOS, Windows) when using a Windows client.
 
-## 주요 기능
+This repository keeps the upstream TailRemote hosts and `web/` client untouched and adds a Windows-first desktop app (`viewer/`) that forwards **`Win` / `Super` and OS shortcuts directly to the remote host in both windowed and fullscreen modes**.
 
-- **Tailscale 로그인 · 기기 관리 · QR 허브 (`tailscale.rs`, `ui/index.html`)**
-  - 앱 실행 시 로컬 `tailscale status --json`을 자동 조회합니다.
-  - 미로그인 상태에서는 **Tailscale 로그인** 화면을 표시하고, 로그인 상태에서는 **현재 PC 연결 주소 및 스캔용 QR 코드**와 **Tailnet 온라인/오프라인 기기 목록**을 한눈에 보여줍니다.
-  - 기기별 OS(`linux`, `macos`, `windows`)를 자동 인식해 원클릭으로 연결하며, macOS 호스트 연결 시 `Win ↔ Ctrl` 자동 스왑 옵션을 제공합니다.
-- **창모드/전체화면 `Win` / `Super` 키 캡처 (`keyhook/windows.rs`)**
-  - 세션 창에 Windows **HID Raw Input (`RIDEV_NOHOTKEYS`)**과 `WM_INPUT` 서브클래싱을 적용해, 키보드 보안 프로그램이나 WebView2 훅 차단 환경에서도 로컬 시작 메뉴를 막고 `MetaLeft` / `MetaRight`를 원격 호스트로 직접 전달합니다.
-  - `WH_KEYBOARD_LL` 보조 훅(`Alt+Tab`, `Alt+F4`, `Alt+Space`, `Ctrl+Esc`)과 함께 동작하며, **`Right Ctrl` 2회 연속 탭**으로 언제든 캡처 ON/OFF를 전환할 수 있고 창 포커스 해제 시 모든 수정키를 자동 해제합니다.
-- **멀티 원격 연결 & 시스템 트레이 상주 (`lib.rs`)**
-  - 여러 원격 PC를 동시에 별도 창으로 연결할 수 있으며, 포커스를 전환할 때 각 세션의 키 캡처 및 `Win ↔ Ctrl` 스왑 설정이 자동 전환됩니다.
-  - 메인 창을 닫아도 종료되지 않고 시스템 트레이에 상주하며, 트레이 클릭으로 다시 열거나 우클릭 메뉴에서 종료할 수 있습니다.
-- **Windows 설치 파일 & Remote Unlock Service 자동 설치 (`tauri.conf.json`, `windows/hooks.nsh`)**
-  - NSIS 설치 파일에 `TailRemote.exe` 호스트 바이너리를 함께 번들해 설치 시 `TailRemote Remote Unlock Service`를 자동 등록·실행하고, 제거 시 깔끔하게 정리합니다.
-- **크로스플랫폼 확장 구조**
-  - `viewer/src-tauri/src/keyhook/` 아래 OS별 모듈(`windows.rs`, `macos.rs`, `linux.rs`)로 분리되어 있습니다.
+## Key Features
 
-## 디렉토리 구조
+- **Tailscale Login, Device Hub & QR Launcher (`tailscale.rs`, `ui/index.html`)**
+  - Queries local `tailscale status --json` automatically on startup.
+  - Prompts for **Tailscale login** when signed out; when signed in, displays **this PC's connection URL with a scannable QR code** alongside online/offline Tailnet peers.
+  - Detects peer OS (`linux`, `macos`, `windows`) for one-click connection, with optional automatic **`Win ↔ Ctrl` swap** for macOS hosts.
+- **Windowed & Fullscreen `Win` / `Super` Capture (`keyhook/windows.rs`)**
+  - Uses Windows **HID Raw Input (`RIDEV_NOHOTKEYS`)** with per-window `WM_INPUT` subclassing so local Start menu triggers are suppressed and `MetaLeft` / `MetaRight` are forwarded cleanly even alongside WebView2 or keyboard security software.
+  - Pairs with a dedicated `WH_KEYBOARD_LL` hook for `Alt+Tab`, `Alt+F4`, `Alt+Space`, and `Ctrl+Esc`.
+  - Press **`Right Ctrl` twice** quickly to toggle capture ON/OFF at any time; losing window focus automatically releases all held modifier keys.
+- **Multi-Session Windows & System Tray (`lib.rs`)**
+  - Connect to multiple remote PCs simultaneously in separate windows. Switching focus automatically switches each session's capture state, Raw Input target, and `Win ↔ Ctrl` swap setting.
+  - Closing the main hub window hides it to the system tray instead of exiting. Left-click the tray icon to reopen, or right-click to open/quit.
+- **Windows Installer with Remote Unlock Service (`tauri.conf.json`, `windows/hooks.nsh`)**
+  - Bundles `TailRemote.exe` into the per-machine NSIS installer and automatically registers and starts **TailRemote Remote Unlock Service** on install (and cleanly stops/removes it on uninstall).
+- **Cross-Platform Keyhook Layout**
+  - Organized under `viewer/src-tauri/src/keyhook/` (`windows.rs`, `macos.rs`, `linux.rs`).
+
+## Directory Structure
 
 ```text
 tailremoteapp/
-├── viewer/                         # Tauri v2 데스크톱 뷰어 (신규 추가)
-│   ├── ui/index.html               # Tailscale 로그인 · 현재 PC QR · 기기 관리 허브 UI
+├── viewer/                         # Tauri v2 desktop app
+│   ├── scripts/prepare-host.ps1    # Stages TailRemote.exe for installer bundling
+│   ├── ui/index.html               # Tailscale login, QR code & device hub UI
 │   └── src-tauri/
 │       ├── Cargo.toml
-│       ├── tauri.conf.json         # NSIS / MSI Windows 설치 파일 번들 설정
-│       ├── icons/                  # TailRemote 로고 기반 앱 아이콘 세트
+│       ├── tauri.conf.json         # Per-machine NSIS bundle & resource config
+│       ├── windows/hooks.nsh       # NSIS hooks for Remote Unlock Service
+│       ├── icons/                  # App icon set generated from TailRemote logo
 │       ├── capabilities/default.json
 │       └── src/
-│           ├── lib.rs              # Tauri 세션 창 생성 및 이벤트 브릿지
-│           ├── tailscale.rs        # Tailscale CLI 상태/피어 조회 및 QR SVG 생성
-│           ├── inject.js           # 원격 세션 주입용 키보드 브릿지 & 상태 배지
+│           ├── lib.rs              # Multi-session windows, tray & event bridge
+│           ├── tailscale.rs        # Tailscale CLI status/peer query & QR SVG
+│           ├── inject.js           # Synthetic keyboard event bridge for remote sessions
 │           └── keyhook/
-│               ├── mod.rs          # OS 공통 키 캡처 인터페이스
+│               ├── mod.rs          # Cross-platform keyhook interface
 │               ├── windows.rs      # Windows HID Raw Input (RIDEV_NOHOTKEYS) + WH_KEYBOARD_LL
-│               ├── macos.rs        # macOS CGEventTap 확장 스텁
-│               └── linux.rs        # Linux Wayland/X11 확장 스텁
-├── web/                            # 원본 TailRemote 웹 뷰어
-├── windows/                        # 원본 TailRemote Windows 호스트
-├── macos/                          # 원본 TailRemote macOS 호스트
-├── linux/                          # 원본 TailRemote Linux 호스트
-└── tailrtc/                        # 원본 TailRemote 순수 C WebRTC 스택
+│               ├── macos.rs        # macOS CGEventTap stub
+│               └── linux.rs        # Linux Wayland/X11 stub
+├── web/                            # Upstream TailRemote web viewer
+├── windows/                        # Upstream TailRemote Windows host
+├── macos/                          # Upstream TailRemote macOS host
+├── linux/                          # Upstream TailRemote Linux host
+└── tailrtc/                        # Upstream pure-C WebRTC stack
 ```
 
-## 빌드 및 실행 방법 (Windows)
+## Build & Run (Windows)
 
-### 사전 요구사항
-- **Node.js** (v18 이상)
-- **Rust (rustup)** 및 **Visual Studio C++ Build Tools** (WebView2는 Windows 10/11 기본 포함)
+### Prerequisites
+- **Node.js** (v18+)
+- **Rust (rustup)** and **Visual Studio C++ Build Tools** (WebView2 is built into Windows 10/11)
 
-### 개발 실행 및 설치 파일 빌드
+### Development & Installer Build
 
 ```powershell
 cd viewer
 npm install
 
-# 개발 모드 실행
+# Run in development mode
 npm run tauri dev
 
-# Windows 설치 파일 (NSIS .exe, Remote Unlock Service 포함) 빌드
+# Stage TailRemote.exe host binary (from local build or existing TailRemote install)
+.\scripts\prepare-host.ps1
+
+# Build Windows NSIS installer (includes TailRemote Remote Unlock Service)
 npm run tauri build
 ```
 
-빌드가 완료되면 설치 파일은 아래 경로에 생성됩니다.
+The generated installer is written to:
 - `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.0_x64-setup.exe`
 
-## 라이선스
+## License
 
-원본 프로젝트([LewisOrton/tailremote](https://github.com/LewisOrton/tailremote))와 동일하게 `LICENSE`(AGPL-3.0)를 따릅니다.
+Licensed under `LICENSE` (AGPL-3.0), matching the upstream [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) project.
