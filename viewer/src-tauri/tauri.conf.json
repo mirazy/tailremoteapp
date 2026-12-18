@@ -26,7 +26,8 @@
     "active": true,
     "targets": ["nsis"],
     "resources": {
-      "host-bin/*": "host/"
+      "host-bin/*": "host/",
+      "../../web/": "host/Web/"
     },
     "windows": {
       "nsis": {
