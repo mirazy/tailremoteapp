@@ -3,197 +3,537 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TailRemote Viewer</title>
+  <title>TailRemote Desktop</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b0f17;
-      --card: #131a26;
-      --border: #222d40;
-      --text: #e6edf7;
-      --muted: #8b9bb4;
+      --bg: #090c12;
+      --card: #121722;
+      --card-hover: #182030;
+      --border: #202a3d;
+      --text: #e8eef8;
+      --muted: #8a9bb5;
       --accent: #3b82f6;
       --accent-hover: #2563eb;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body {
       margin: 0;
       min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: radial-gradient(circle at top, #142038 0%, var(--bg) 60%);
+      background: radial-gradient(circle at top, #132038 0%, var(--bg) 55%);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
     }
-    .card {
-      width: min(520px, 92vw);
+    .shell {
+      max-width: 820px;
+      margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 21px;
+      letter-spacing: -0.02em;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 28px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
     }
-    h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.02em; }
-    .sub { margin: 0 0 22px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
-    label.field { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
-    input[type="text"] {
-      width: 100%; padding: 11px 13px; border-radius: 10px;
-      border: 1px solid var(--border); background: #0d131d; color: var(--text);
-      font-size: 14px; outline: none;
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
     }
-    input[type="text"]:focus { border-color: var(--accent); }
-    .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 16px 0; }
-    .preset {
-      padding: 10px 8px; border-radius: 10px; border: 1px solid var(--border);
-      background: #0d131d; color: var(--text); font-size: 13px; cursor: pointer;
-      text-align: center; transition: all 0.15s ease;
+    .dot.online { background: var(--green); box-shadow: 0 0 8px rgba(34,197,94,0.6); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--red); }
+
+    .actions { display: flex; gap: 8px; }
+    button { font-family: inherit; cursor: pointer; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
     }
-    .preset.active { border-color: var(--accent); background: rgba(59, 130, 246, 0.15); font-weight: 600; }
-    .options {
-      display: flex; flex-direction: column; gap: 10px; margin: 16px 0 20px;
-      padding: 14px; background: #0d131d; border: 1px solid var(--border);
-      border-radius: 10px; font-size: 13.5px;
+    .btn:hover { background: var(--card-hover); border-color: #324361; }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
     }
-    .options label { display: flex; align-items: center; gap: 9px; cursor: pointer; }
-    button.primary {
-      width: 100%; padding: 12px; border: none; border-radius: 10px;
-      background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
-      cursor: pointer; transition: background 0.15s ease;
+    .btn.primary:hover { background: var(--accent-hover); }
+
+    .banner {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
     }
-    button.primary:hover { background: var(--accent-hover); }
-    .hint { margin-top: 14px; font-size: 12px; color: var(--muted); line-height: 1.5; }
-    .saved { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
-    .saved-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-    .chip {
-      padding: 6px 10px; border-radius: 8px; background: #0d131d;
-      border: 1px solid var(--border); color: var(--text); font-size: 12.5px; cursor: pointer;
+    .banner h2 { margin: 0 0 6px; font-size: 16px; }
+    .banner p { margin: 0; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+
+    .self-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
     }
-    .chip:hover { border-color: var(--accent); }
-    .error { margin-top: 10px; color: #f87171; font-size: 13px; min-height: 18px; }
+    .self-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .self-meta h2 {
+      margin: 0;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .self-url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: #93c5fd;
+      word-break: break-all;
+    }
+    .self-desc {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .self-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .qr-box {
+      flex-shrink: 0;
+      width: 132px;
+      height: 132px;
+      background: #ffffff;
+      border-radius: 10px;
+      padding: 6px;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+    }
+    .qr-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      font-size: 13px;
+    }
+    .controls-bar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+    }
+    .hotkey-note {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .section-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 18px 0 10px;
+    }
+
+    .peer-list {
+      display: grid;
+      gap: 10px;
+    }
+    .peer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .peer:hover {
+      background: var(--card-hover);
+      border-color: #324361;
+    }
+    .peer.offline { opacity: 0.58; }
+    .peer-main {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .peer-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 15px;
+    }
+    .os-tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: #1c273b;
+      color: #93c5fd;
+      text-transform: uppercase;
+    }
+    .peer-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    details.manual {
+      margin-top: 22px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+    }
+    details.manual summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .manual-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .manual-row input {
+      flex: 1;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #0a0f18;
+      color: var(--text);
+      font-size: 13.5px;
+      outline: none;
+    }
+    .manual-row input:focus { border-color: var(--accent); }
+
+    .msg {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #93c5fd;
+      min-height: 18px;
+    }
+    .msg.err { color: #f87171; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>TailRemote Viewer</h1>
-    <p class="sub">
-      Windows 저수준 키보드 후킹(WH_KEYBOARD_LL)으로 <strong>Win / Super / Alt+Tab / Alt+F4</strong>를
-      원격 Linux·macOS 호스트로 직접 전달합니다.
-    </p>
-
-    <label class="field" for="hostUrl">호스트 주소 (Tailscale 또는 LAN, 포트 7443)</label>
-    <input id="hostUrl" type="text" placeholder="my-linux.ts.net:7443" autocomplete="off" />
-
-    <label class="field" style="margin-top:16px;">원격 호스트 OS 프리셋</label>
-    <div class="presets">
-      <button type="button" class="preset active" data-preset="linux">Linux / Hyprland</button>
-      <button type="button" class="preset" data-preset="macos">macOS (⌘)</button>
-      <button type="button" class="preset" data-preset="windows">Windows</button>
+  <div class="shell">
+    <div class="topbar">
+      <div class="brand">
+        <h1>TailRemote Desktop</h1>
+        <span id="statusPill" class="status-pill">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText">Tailscale 상태 확인 중…</span>
+        </span>
+      </div>
+      <div class="actions">
+        <button id="refreshBtn" class="btn" type="button">새로고침</button>
+      </div>
     </div>
 
-    <div class="options">
-      <label>
-        <input id="captureOnConnect" type="checkbox" checked />
-        연결 시 즉시 시스템 키 캡처 활성화 (Win / Super / Alt+Tab)
-      </label>
-      <label>
-        <input id="swapCtrlWin" type="checkbox" />
-        Win ↔ Ctrl 스왑 (Windows에서 macOS ⌘C/⌘V 스타일 사용 시)
-      </label>
+    <div id="loginBanner" class="banner" hidden>
+      <div>
+        <h2 id="loginTitle">Tailscale 로그인이 필요합니다</h2>
+        <p id="loginDesc">Tailscale에 로그인하면 내 기기 목록(Linux · macOS · Windows)이 자동으로 표시됩니다.</p>
+      </div>
+      <button id="loginBtn" class="btn primary" type="button">Tailscale 로그인</button>
     </div>
 
-    <button id="connectBtn" class="primary">연결하기</button>
-    <div id="error" class="error"></div>
-
-    <div class="hint">
-      • <strong>탈출/토글 단축키:</strong> 세션 창에서 <code>Right Ctrl</code>을 빠르게 두 번 누르면 키 캡처가 ON/OFF 전환됩니다.<br />
-      • 창 포커스가 풀리면 모든 수정키(Meta/Alt/Ctrl)가 자동 해제됩니다.
+    <div id="selfCard" class="self-card" hidden>
+      <div class="self-meta">
+        <h2>
+          <span class="dot online"></span>
+          <span id="selfName">현재 PC</span>
+          <span class="os-tag">THIS PC</span>
+        </h2>
+        <div id="selfUrl" class="self-url"></div>
+        <div id="selfDesc" class="self-desc">다른 기기나 스마트폰으로 QR 코드를 스캔해 이 PC에 연결할 수 있습니다.</div>
+        <div class="self-actions">
+          <button id="copySelfUrlBtn" class="btn" type="button">주소 복사</button>
+        </div>
+      </div>
+      <div id="selfQr" class="qr-box" aria-label="현재 PC 연결 QR 코드"></div>
     </div>
 
-    <div class="saved" id="savedSection" hidden>
-      <label class="field">최근 연결한 호스트</label>
-      <div class="saved-list" id="savedList"></div>
+    <div class="controls-bar">
+      <div style="display:flex; flex-wrap:wrap; gap:14px;">
+        <label>
+          <input id="captureOnConnect" type="checkbox" checked />
+          연결 시 시스템 키 캡처 ON (Win / Super / Alt+Tab)
+        </label>
+        <label>
+          <input id="autoMacSwap" type="checkbox" checked />
+          macOS 호스트 연결 시 Win ↔ Ctrl 자동 스왑
+        </label>
+      </div>
+      <span class="hotkey-note">토글/탈출: <code>Right Ctrl ×2</code></span>
     </div>
+
+    <div id="peerHeader" class="section-title">내 Tailnet 기기</div>
+    <div id="peerList" class="peer-list"></div>
+
+    <details class="manual">
+      <summary>직접 주소 입력하여 연결 (LAN / 수동 포트)</summary>
+      <div class="manual-row">
+        <input id="manualUrl" type="text" placeholder="my-linux.ts.net:7443 또는 192.168.0.10:7443" />
+        <button id="manualConnectBtn" class="btn primary" type="button">연결</button>
+      </div>
+    </details>
+
+    <div id="msg" class="msg"></div>
   </div>
 
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
-    const hostInput = document.getElementById('hostUrl');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const loginBanner = document.getElementById('loginBanner');
+    const loginTitle = document.getElementById('loginTitle');
+    const loginDesc = document.getElementById('loginDesc');
+    const loginBtn = document.getElementById('loginBtn');
+    const selfCard = document.getElementById('selfCard');
+    const selfName = document.getElementById('selfName');
+    const selfUrlEl = document.getElementById('selfUrl');
+    const selfDesc = document.getElementById('selfDesc');
+    const selfQr = document.getElementById('selfQr');
+    const copySelfUrlBtn = document.getElementById('copySelfUrlBtn');
+    const peerHeader = document.getElementById('peerHeader');
+    const refreshBtn = document.getElementById('refreshBtn');
+    const peerList = document.getElementById('peerList');
     const captureCheck = document.getElementById('captureOnConnect');
-    const swapCheck = document.getElementById('swapCtrlWin');
-    const connectBtn = document.getElementById('connectBtn');
-    const errorEl = document.getElementById('error');
-    const savedSection = document.getElementById('savedSection');
-    const savedList = document.getElementById('savedList');
+    const autoMacSwap = document.getElementById('autoMacSwap');
+    const manualUrl = document.getElementById('manualUrl');
+    const manualConnectBtn = document.getElementById('manualConnectBtn');
+    const msgEl = document.getElementById('msg');
 
-    const STORAGE_KEY = 'tailremote.viewer.recentHosts';
+    let currentSelfUrl = '';
 
-    document.querySelectorAll('.preset').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.preset').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        swapCheck.checked = btn.dataset.preset === 'macos';
-      });
-    });
-
-    function loadRecent() {
-      try {
-        const list = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-        savedList.innerHTML = '';
-        savedSection.hidden = list.length === 0;
-        list.forEach((url) => {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = 'chip';
-          chip.textContent = url.replace(/^https?:\/\//, '');
-          chip.onclick = () => {
-            hostInput.value = url;
-            connect();
-          };
-          savedList.appendChild(chip);
-        });
-      } catch {}
+    function setMsg(text, isErr = false) {
+      msgEl.textContent = text || '';
+      msgEl.className = isErr ? 'msg err' : 'msg';
     }
 
-    function saveRecent(url) {
+    async function connectTo(url, os = '') {
+      setMsg('');
+      const swap = autoMacSwap.checked && os === 'macos';
       try {
-        const prev = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-        const next = [url, ...prev.filter((x) => x !== url)].slice(0, 6);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        loadRecent();
-      } catch {}
-    }
-
-    async function connect() {
-      errorEl.textContent = '';
-      const raw = hostInput.value.trim();
-      if (!raw) {
-        errorEl.textContent = '호스트 주소를 입력해 주세요 (예: machine.ts.net:7443)';
-        return;
-      }
-      const scheme = 'https:' + '//';
-      const url = /^https?:\/\//i.test(raw) ? raw : scheme + raw;
-      if (!invoke) {
-        errorEl.textContent = 'Tauri 런타임 환경에서 실행해 주세요 (npm run tauri dev)';
-        return;
-      }
-      try {
-        saveRecent(url);
         await invoke('connect_host', {
           url,
           captureOnConnect: captureCheck.checked,
-          swapCtrlWin: swapCheck.checked,
+          swapCtrlWin: swap,
         });
       } catch (e) {
-        errorEl.textContent = String(e);
+        setMsg(String(e), true);
       }
     }
 
-    connectBtn.addEventListener('click', connect);
-    hostInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') connect();
+    function renderPeers(peers) {
+      peerList.innerHTML = '';
+      if (!peers || peers.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'peer offline';
+        empty.innerHTML = '<div class="peer-main"><div class="peer-head">표시할 기기가 없습니다</div><div class="peer-sub">Tailscale에 로그인되어 있고 다른 기기가 같은 Tailnet에 연결되어 있는지 확인하세요.</div></div>';
+        peerList.appendChild(empty);
+        return;
+      }
+
+      for (const p of peers) {
+        const row = document.createElement('div');
+        row.className = 'peer' + (p.online ? '' : ' offline');
+
+        const main = document.createElement('div');
+        main.className = 'peer-main';
+
+        const head = document.createElement('div');
+        head.className = 'peer-head';
+        const dot = document.createElement('span');
+        dot.className = 'dot ' + (p.online ? 'online' : '');
+        const name = document.createElement('span');
+        name.textContent = p.hostname || p.dns_name || p.ip;
+        const osTag = document.createElement('span');
+        osTag.className = 'os-tag';
+        osTag.textContent = p.os || 'unknown';
+        head.append(dot, name, osTag);
+
+        const sub = document.createElement('div');
+        sub.className = 'peer-sub';
+        const connLabel = p.online
+          ? (p.cur_addr ? 'Direct' : (p.relay ? `Relay (${p.relay})` : 'Online'))
+          : 'Offline';
+        sub.textContent = `${connLabel} · ${p.dns_name || p.ip} (${p.ip})`;
+
+        main.append(head, sub);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = p.online ? 'btn primary' : 'btn';
+        btn.textContent = '연결';
+        btn.disabled = !p.url;
+        btn.onclick = () => connectTo(p.url, p.os);
+
+        row.append(main, btn);
+        peerList.appendChild(row);
+      }
+    }
+
+    async function loadStatus() {
+      if (!invoke) {
+        setMsg('Tauri 런타임 환경에서 실행해 주세요.', true);
+        return;
+      }
+      setMsg('');
+      statusText.textContent = 'Tailscale 상태 확인 중…';
+      statusDot.className = 'dot';
+      try {
+        const st = await invoke('get_tailscale_status');
+        if (!st.installed) {
+          statusDot.className = 'dot err';
+          statusText.textContent = 'Tailscale 미설치';
+          loginBanner.hidden = false;
+          selfCard.hidden = true;
+          loginTitle.textContent = 'Tailscale이 설치되어 있지 않습니다';
+          loginDesc.textContent = st.error || 'Windows용 Tailscale을 설치하고 로그인한 뒤 새로고침을 눌러 주세요.';
+          loginBtn.hidden = true;
+          renderPeers([]);
+          return;
+        }
+
+        if (st.backend_state !== 'Running') {
+          statusDot.className = 'dot warn';
+          statusText.textContent = `로그인 필요 (${st.backend_state})`;
+          loginBanner.hidden = false;
+          selfCard.hidden = true;
+          loginTitle.textContent = 'Tailscale 로그인이 필요합니다';
+          loginDesc.textContent = st.error || '아래 버튼을 눌러 Tailscale 계정에 로그인하면 연결 가능한 기기 목록이 표시됩니다.';
+          loginBtn.hidden = false;
+          renderPeers([]);
+          return;
+        }
+
+        statusDot.className = 'dot online';
+        statusText.textContent = `연결됨 · ${st.self_hostname || st.self_ip}`;
+        loginBanner.hidden = true;
+
+        currentSelfUrl = st.self_url || '';
+        if (currentSelfUrl) {
+          selfCard.hidden = false;
+          selfName.textContent = st.self_hostname || '현재 PC';
+          selfUrlEl.textContent = currentSelfUrl;
+          selfDesc.textContent = `Tailscale IP: ${st.self_ip} · 스마트폰/다른 기기로 QR 스캔하여 연결`;
+          selfQr.innerHTML = st.self_qr_svg || '';
+        } else {
+          selfCard.hidden = true;
+        }
+
+        const onlineCount = st.peers.filter((p) => p.online).length;
+        peerHeader.textContent = `내 Tailnet 기기 (온라인 ${onlineCount}대 / 전체 ${st.peers.length}대)`;
+        renderPeers(st.peers);
+      } catch (e) {
+        statusDot.className = 'dot err';
+        statusText.textContent = '상태 조회 오류';
+        setMsg(String(e), true);
+      }
+    }
+
+    copySelfUrlBtn.addEventListener('click', async () => {
+      if (!currentSelfUrl) return;
+      try {
+        await navigator.clipboard.writeText(currentSelfUrl);
+        setMsg('현재 PC 연결 주소를 클립보드에 복사했습니다.');
+      } catch {
+        setMsg(currentSelfUrl);
+      }
     });
 
-    loadRecent();
+    loginBtn.addEventListener('click', async () => {
+      try {
+        const res = await invoke('launch_tailscale_login');
+        setMsg(res);
+      } catch (e) {
+        setMsg(String(e), true);
+      }
+    });
+
+    refreshBtn.addEventListener('click', loadStatus);
+
+    manualConnectBtn.addEventListener('click', () => {
+      const raw = manualUrl.value.trim();
+      if (!raw) return;
+      const scheme = 'https:' + '//';
+      const url = /^https?:\/\//i.test(raw) ? raw : scheme + raw;
+      connectTo(url, '');
+    });
+    manualUrl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') manualConnectBtn.click();
+    });
+
+    loadStatus();
   </script>
 </body>
 </html>

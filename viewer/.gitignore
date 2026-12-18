@@ -1,2 +1,5 @@
 node_modules/
 src-tauri/target/
+src-tauri/gen/
+src-tauri/host-bin/*.exe
+src-tauri/host-bin/*.com

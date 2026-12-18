@@ -1,4 +1,4 @@
-# TailRemote Viewer (Tauri v2 + OS 키보드 후킹)
+# TailRemote Desktop (Tauri v2 + OS 키보드 후킹)
 
 기존 TailRemote 웹 클라이언트(`web/`)와 호스트 코드를 수정하지 않고, **Windows(주력) / macOS / Linux** 데스크톱 앱으로 감싸 **`Win` / `Super` / `Alt+Tab` / `Alt+F4` / `Win+조합키`**를 원격 호스트로 직접 전달하는 뷰어입니다.
 
