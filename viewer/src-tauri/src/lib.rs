@@ -62,6 +62,24 @@ fn unique_download_path(dir: &std::path::Path, filename: &std::ffi::OsStr) -> st
     initial
 }
 
+fn clipboard_temp_root() -> std::path::PathBuf {
+    std::env::temp_dir().join("TailRemoteClipboard")
+}
+
+fn session_clipboard_dir(label: &str) -> std::path::PathBuf {
+    clipboard_temp_root().join(label)
+}
+
+fn cleanup_session_clipboard_dir(label: &str) {
+    let dir = session_clipboard_dir(label);
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+        append_debug_log(&format!("clipboard: cleaned up {}", dir.display()));
+    }
+    let root = clipboard_temp_root();
+    let _ = std::fs::remove_dir(&root);
+}
+
 fn append_debug_log(msg: &str) {
     use std::io::Write;
     let path = std::env::temp_dir().join("tailremote-desktop.log");
@@ -358,19 +376,18 @@ async fn connect_host(
                         "download Requested: url={url} dest={}",
                         destination.display()
                     ));
-                    if let Ok(dl_dir) = dl_app.path().download_dir() {
-                        let _ = std::fs::create_dir_all(&dl_dir);
-                        if let Some(name) = destination.file_name() {
-                            let target = unique_download_path(&dl_dir, name);
-                            append_debug_log(&format!(
-                                "download target set: {}",
-                                target.display()
-                            ));
-                            if let Ok(mut guard) = last_download_dest.lock() {
-                                *guard = Some(target.clone());
-                            }
-                            *destination = target;
+                    let dl_dir = session_clipboard_dir(&dl_label);
+                    let _ = std::fs::create_dir_all(&dl_dir);
+                    if let Some(name) = destination.file_name() {
+                        let target = unique_download_path(&dl_dir, name);
+                        append_debug_log(&format!(
+                            "download target set: {}",
+                            target.display()
+                        ));
+                        if let Ok(mut guard) = last_download_dest.lock() {
+                            *guard = Some(target.clone());
                         }
+                        *destination = target;
                     }
                 }
                 DownloadEvent::Finished { path, success, .. } => {
@@ -555,6 +572,8 @@ pub fn run() {
         return;
     }
 
+    let _ = std::fs::remove_dir_all(clipboard_temp_root());
+
     let (tx, rx) = mpsc::channel::<HookEvent>();
 
     tauri::Builder::default()
@@ -581,7 +600,10 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let _ = std::fs::remove_dir_all(clipboard_temp_root());
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -693,6 +715,7 @@ pub fn run() {
                     }
                 }
                 WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                    cleanup_session_clipboard_dir(&label);
                     let removed = sessions_map()
                         .lock()
                         .ok()
