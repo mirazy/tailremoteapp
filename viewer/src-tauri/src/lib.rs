@@ -8,6 +8,7 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::DownloadEvent,
     Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
@@ -35,6 +36,30 @@ fn active_session_slot() -> &'static Mutex<Option<String>> {
 
 fn is_session_label(label: &str) -> bool {
     label.starts_with("session-")
+}
+
+fn unique_download_path(dir: &std::path::Path, filename: &std::ffi::OsStr) -> std::path::PathBuf {
+    let initial = dir.join(filename);
+    if !initial.exists() {
+        return initial;
+    }
+    let stem = std::path::Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = std::path::Path::new(filename)
+        .extension()
+        .and_then(|s| s.to_str());
+    for idx in 1..1000u32 {
+        let candidate = match ext {
+            Some(e) if !e.is_empty() => dir.join(format!("{stem} ({idx}).{e}")),
+            _ => dir.join(format!("{stem} ({idx})")),
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    initial
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
@@ -180,11 +205,23 @@ async fn connect_host(
 
     let label = format!("session-{}", NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed));
 
+    let dl_app = app.clone();
     let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
         .title(format!("TailRemote — {title_label}"))
         .inner_size(1440.0, 900.0)
         .background_color(tauri::window::Color(9, 12, 18, 255))
         .initialization_script(INJECT_JS)
+        .on_download(move |_webview, event| {
+            if let DownloadEvent::Requested { destination, .. } = event {
+                if let Ok(dl_dir) = dl_app.path().download_dir() {
+                    let _ = std::fs::create_dir_all(&dl_dir);
+                    if let Some(name) = destination.file_name() {
+                        *destination = unique_download_path(&dl_dir, name);
+                    }
+                }
+            }
+            true
+        })
         .build()
         .map_err(|e| e.to_string())?;
 
