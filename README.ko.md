@@ -92,12 +92,12 @@ npm run tauri build
 ```
 
 빌드가 완료되면 설치 파일은 아래 경로에 생성됩니다.
-- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.3_x64-setup.exe`
+- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.4_x64-setup.exe`
 
 #### 원격 PC 무인 업데이트 (Windows)
 설치 파일과 `viewer/scripts/silent-install.cmd`를 원격 PC에 복사해 실행하거나, 아래 명령으로 무인 설치를 실행하면 서비스 재시작 후 자동으로 다시 연결할 수 있습니다.
 ```powershell
-Start-Process ".\TailRemote Desktop_0.1.3_x64-setup.exe" -ArgumentList "/S" -Verb RunAs
+Start-Process ".\TailRemote Desktop_0.1.4_x64-setup.exe" -ArgumentList "/S" -Verb RunAs
 ```
 
 ### Linux 호스트 (`linux/`)
