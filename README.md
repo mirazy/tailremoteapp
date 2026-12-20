@@ -92,10 +92,10 @@ npm run tauri build
 ```
 
 The generated installer is written to:
-- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.2_x64-setup.exe`
+- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.3_x64-setup.exe`
 
 #### Unattended Remote Update (Windows)
-Copy the installer and `viewer/scripts/silent-install.cmd` to the remote Windows PC and run `silent-install.cmd` (or execute `Start-Process ".\TailRemote Desktop_0.1.2_x64-setup.exe" -ArgumentList "/S" -Verb RunAs`). The session reconnects automatically once the service restarts.
+Copy the installer and `viewer/scripts/silent-install.cmd` to the remote Windows PC and run `silent-install.cmd` (or execute `Start-Process ".\TailRemote Desktop_0.1.3_x64-setup.exe" -ArgumentList "/S" -Verb RunAs`). The session reconnects automatically once the service restarts.
 
 ### Linux Host (`linux/`)
 
