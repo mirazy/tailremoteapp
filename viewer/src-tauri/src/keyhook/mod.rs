@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 
@@ -7,11 +7,11 @@ pub static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(false);
 pub static SWAP_CTRL_WIN: AtomicBool = AtomicBool::new(false);
 pub static SESSION_HWND: AtomicIsize = AtomicIsize::new(0);
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HookEvent {
     Key {
-        action: &'static str,
+        action: String,
         code: String,
         key: String,
         ctrl: bool,
@@ -27,6 +27,7 @@ pub enum HookEvent {
 
 pub fn set_capture_enabled(enabled: bool) {
     CAPTURE_ENABLED.store(enabled, Ordering::SeqCst);
+    sync_helper_state();
 }
 
 pub fn is_capture_enabled() -> bool {
@@ -35,14 +36,22 @@ pub fn is_capture_enabled() -> bool {
 
 pub fn set_window_focused(focused: bool) {
     WINDOW_FOCUSED.store(focused, Ordering::SeqCst);
+    sync_helper_state();
 }
 
 pub fn set_session_hwnd(hwnd: isize) {
     SESSION_HWND.store(hwnd, Ordering::SeqCst);
+    sync_helper_state();
 }
 
 pub fn set_swap_ctrl_win(swap: bool) {
     SWAP_CTRL_WIN.store(swap, Ordering::SeqCst);
+    sync_helper_state();
+}
+
+fn sync_helper_state() {
+    #[cfg(target_os = "windows")]
+    windows::sync_helper_state();
 }
 
 #[allow(dead_code)]
@@ -56,6 +65,24 @@ mod windows;
 mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
+
+/// If invoked with `--keyhook-helper`, runs the out-of-process WH_KEYBOARD_LL helper
+/// (free of Raw Input so Windows never suppresses WH_KEYBOARD_LL on our session windows)
+/// and returns `true` so the caller exits without launching Tauri.
+pub fn run_helper_if_requested() -> bool {
+    if !std::env::args().any(|a| a == "--keyhook-helper") {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::run_keyhook_helper();
+        return true;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
 
 pub fn start_hook(tx: Sender<HookEvent>) {
     #[cfg(target_os = "windows")]

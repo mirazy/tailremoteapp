@@ -1,6 +1,12 @@
-use super::{set_capture_enabled, HookEvent, CAPTURE_ENABLED, SESSION_HWND, SWAP_CTRL_WIN, WINDOW_FOCUSED};
+use super::{
+    set_capture_enabled, HookEvent, CAPTURE_ENABLED, SESSION_HWND, SWAP_CTRL_WIN, WINDOW_FOCUSED,
+};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::mem::size_of;
+use std::os::windows::process::CommandExt;
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
@@ -8,35 +14,58 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::{
-    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RIDEV_NOHOTKEYS, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
-};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_F4, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
     VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+    RIDEV_NOHOTKEYS, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CallWindowProcW, DispatchMessageW, GetAncestor, GetForegroundWindow,
-    GetMessageW, IsChild, PeekMessageW, SetWindowLongPtrW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, GA_ROOT, GA_ROOTOWNER, GWLP_WNDPROC, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
-    WH_KEYBOARD_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDPROC,
+    GetMessageW, IsChild, PeekMessageW, PostThreadMessageW, SetWindowLongPtrW, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, GA_ROOT, GA_ROOTOWNER, GWLP_WNDPROC, KBDLLHOOKSTRUCT,
+    MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WNDPROC,
 };
 
 static HOOK_TX: OnceLock<Sender<HookEvent>> = OnceLock::new();
 static ORIG_WNDPROCS: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
+static HELPER_STDIN: OnceLock<Mutex<Option<ChildStdin>>> = OnceLock::new();
 static RAW_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WIN_LEFT_HELD: AtomicBool = AtomicBool::new(false);
 static WIN_RIGHT_HELD: AtomicBool = AtomicBool::new(false);
 static LAST_RCTRL_UP_MS: AtomicU64 = AtomicU64::new(0);
 static RCTRL_IS_DOWN: AtomicBool = AtomicBool::new(false);
 
+// Helper-only swallowed key trackers so keyup is always delivered even if Alt/Ctrl releases first.
+static SWALLOWED_TAB: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_F4: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_SPACE: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_ESC: AtomicBool = AtomicBool::new(false);
+
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+const DOUBLE_TAP_MS: u64 = 350;
+const RI_KEY_BREAK_FLAG: u16 = 0x0001;
+const LLKHF_ALTDOWN_FLAG: u32 = 0x00000020;
+
+#[derive(Serialize, Deserialize)]
+struct HelperState {
+    capture: bool,
+    swap: bool,
+    hwnd: isize,
+    focused: bool,
+}
+
 fn orig_wndprocs() -> &'static Mutex<HashMap<isize, isize>> {
     ORIG_WNDPROCS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-const DOUBLE_TAP_MS: u64 = 350;
-const RI_KEY_BREAK_FLAG: u16 = 0x0001;
+fn helper_stdin_slot() -> &'static Mutex<Option<ChildStdin>> {
+    HELPER_STDIN.get_or_init(|| Mutex::new(None))
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -47,6 +76,25 @@ fn now_ms() -> u64 {
 
 fn is_vk_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
+
+pub fn sync_helper_state() {
+    let state = HelperState {
+        capture: CAPTURE_ENABLED.load(Ordering::Relaxed),
+        swap: SWAP_CTRL_WIN.load(Ordering::Relaxed),
+        hwnd: SESSION_HWND.load(Ordering::Relaxed),
+        focused: WINDOW_FOCUSED.load(Ordering::Relaxed),
+    };
+    let Ok(line) = serde_json::to_string(&state) else {
+        return;
+    };
+    if let Ok(mut guard) = helper_stdin_slot().lock() {
+        if let Some(stdin) = guard.as_mut() {
+            if writeln!(stdin, "{line}").is_err() || stdin.flush().is_err() {
+                *guard = None;
+            }
+        }
+    }
 }
 
 pub fn attach_session_raw_input(hwnd_raw: isize) {
@@ -189,9 +237,12 @@ unsafe fn handle_raw_input(hwnd: HWND, l_param: LPARAM) {
     let swap_ctrl_win = SWAP_CTRL_WIN.load(Ordering::Relaxed);
     if is_win_key {
         let alt_down = is_vk_down(VK_MENU.0) || is_vk_down(VK_LMENU.0) || is_vk_down(VK_RMENU.0);
-        let ctrl_down = is_vk_down(VK_CONTROL.0) || is_vk_down(VK_LCONTROL.0) || is_vk_down(VK_RCONTROL.0);
-        let shift_down = is_vk_down(VK_SHIFT.0) || is_vk_down(VK_LSHIFT.0) || is_vk_down(VK_RSHIFT.0);
-        let win_held = WIN_LEFT_HELD.load(Ordering::Relaxed) || WIN_RIGHT_HELD.load(Ordering::Relaxed);
+        let ctrl_down =
+            is_vk_down(VK_CONTROL.0) || is_vk_down(VK_LCONTROL.0) || is_vk_down(VK_RCONTROL.0);
+        let shift_down =
+            is_vk_down(VK_SHIFT.0) || is_vk_down(VK_LSHIFT.0) || is_vk_down(VK_RSHIFT.0);
+        let win_held =
+            WIN_LEFT_HELD.load(Ordering::Relaxed) || WIN_RIGHT_HELD.load(Ordering::Relaxed);
 
         let (code, key) = map_vk_to_w3c(vk, swap_ctrl_win);
         if !code.is_empty() {
@@ -202,7 +253,7 @@ unsafe fn handle_raw_input(hwnd: HWND, l_param: LPARAM) {
             };
             if let Some(tx) = HOOK_TX.get() {
                 let _ = tx.send(HookEvent::Key {
-                    action: if is_down { "keydown" } else { "keyup" },
+                    action: if is_down { "keydown" } else { "keyup" }.into(),
                     code: code.to_string(),
                     key: key.to_string(),
                     ctrl: out_ctrl,
@@ -212,6 +263,96 @@ unsafe fn handle_raw_input(hwnd: HWND, l_param: LPARAM) {
                 });
             }
         }
+    }
+}
+
+/// Parent process entry: spawns our own executable with `--keyhook-helper` so that
+/// `WH_KEYBOARD_LL` runs in a separate process that never registers Raw Input.
+/// Windows suppresses in-process `WH_KEYBOARD_LL` hooks when the same process registers
+/// Raw Input (`RIDEV_NOHOTKEYS`), which would otherwise let `Alt+Tab` slip to the local OS.
+pub fn start(tx: Sender<HookEvent>) {
+    let _ = HOOK_TX.set(tx.clone());
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+
+    let Ok(mut child) = Command::new(exe)
+        .arg("--keyhook-helper")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    else {
+        return;
+    };
+
+    if let Some(stdin) = child.stdin.take() {
+        if let Ok(mut guard) = helper_stdin_slot().lock() {
+            *guard = Some(stdin);
+        }
+        sync_helper_state();
+    }
+
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::Builder::new()
+            .name("win32-keyhook-reader".into())
+            .spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(evt) = serde_json::from_str::<HookEvent>(&line) {
+                        let _ = tx.send(evt);
+                    }
+                }
+                let _ = child.wait();
+            })
+            .expect("failed to spawn keyhook helper reader thread");
+    }
+}
+
+/// Out-of-process helper (`--keyhook-helper`): installs `WH_KEYBOARD_LL` with zero Raw Input
+/// registration and intercepts `Alt+Tab`, `Alt+F4`, `Alt+Space`, `Alt+Esc`, `Ctrl+Esc`.
+pub fn run_keyhook_helper() {
+    let main_tid = unsafe { GetCurrentThreadId() };
+
+    std::thread::Builder::new()
+        .name("helper-stdin-reader".into())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            let reader = BufReader::new(stdin.lock());
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(st) = serde_json::from_str::<HelperState>(&line) {
+                    CAPTURE_ENABLED.store(st.capture, Ordering::SeqCst);
+                    SWAP_CTRL_WIN.store(st.swap, Ordering::SeqCst);
+                    SESSION_HWND.store(st.hwnd, Ordering::SeqCst);
+                    WINDOW_FOCUSED.store(st.focused, Ordering::SeqCst);
+                }
+            }
+            unsafe {
+                let _ = PostThreadMessageW(main_tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        })
+        .expect("failed to spawn helper stdin reader");
+
+    unsafe {
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+
+        let hmod: HINSTANCE = GetModuleHandleW(None)
+            .map(HINSTANCE::from)
+            .unwrap_or_default();
+        let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hmod, 0)
+        else {
+            return;
+        };
+
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        let _ = UnhookWindowsHookEx(hook);
     }
 }
 
@@ -226,41 +367,33 @@ fn check_session_foreground() -> bool {
         if fg.0.is_null() {
             return false;
         }
-        if fg_val == target
+        fg_val == target
             || GetAncestor(fg, GA_ROOT).0 as isize == target
             || GetAncestor(fg, GA_ROOTOWNER).0 as isize == target
             || IsChild(HWND(target as *mut core::ffi::c_void), fg).as_bool()
-        {
-            return true;
-        }
-        WINDOW_FOCUSED.load(Ordering::Relaxed)
     }
 }
 
-pub fn start(tx: Sender<HookEvent>) {
-    let _ = HOOK_TX.set(tx);
+fn swallowed_slot(vk: u16) -> Option<&'static AtomicBool> {
+    if vk == VK_TAB.0 {
+        Some(&SWALLOWED_TAB)
+    } else if vk == VK_F4.0 {
+        Some(&SWALLOWED_F4)
+    } else if vk == VK_SPACE.0 {
+        Some(&SWALLOWED_SPACE)
+    } else if vk == VK_ESCAPE.0 {
+        Some(&SWALLOWED_ESC)
+    } else {
+        None
+    }
+}
 
-    std::thread::Builder::new()
-        .name("win32-keyhook".into())
-        .spawn(|| unsafe {
-            let mut msg = MSG::default();
-            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-
-            let hmod: HINSTANCE = GetModuleHandleW(None)
-                .map(HINSTANCE::from)
-                .unwrap_or_default();
-            let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hmod, 0) else {
-                return;
-            };
-
-            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-
-            let _ = UnhookWindowsHookEx(hook);
-        })
-        .expect("failed to spawn Windows keyboard hook thread");
+fn emit_helper_event(evt: &HookEvent) {
+    if let Ok(line) = serde_json::to_string(evt) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
 }
 
 unsafe extern "system" fn low_level_keyboard_proc(
@@ -282,39 +415,62 @@ unsafe extern "system" fn low_level_keyboard_proc(
         return CallNextHookEx(None, n_code, w_param, l_param);
     }
 
+    let alt_down = (kb.flags.0 & LLKHF_ALTDOWN_FLAG) != 0
+        || is_vk_down(VK_MENU.0)
+        || is_vk_down(VK_LMENU.0)
+        || is_vk_down(VK_RMENU.0);
+    let ctrl_down =
+        is_vk_down(VK_CONTROL.0) || is_vk_down(VK_LCONTROL.0) || is_vk_down(VK_RCONTROL.0);
+    let shift_down =
+        is_vk_down(VK_SHIFT.0) || is_vk_down(VK_LSHIFT.0) || is_vk_down(VK_RSHIFT.0);
+    let swap_ctrl_win = SWAP_CTRL_WIN.load(Ordering::Relaxed);
+
+    // Always complete keyup for any shortcut key whose keydown we swallowed.
+    if is_up {
+        if let Some(slot) = swallowed_slot(vk) {
+            if slot.swap(false, Ordering::Relaxed) {
+                let (code, key) = map_vk_to_w3c(vk, swap_ctrl_win);
+                if !code.is_empty() {
+                    emit_helper_event(&HookEvent::Key {
+                        action: "keyup".into(),
+                        code: code.to_string(),
+                        key: key.to_string(),
+                        ctrl: ctrl_down,
+                        alt: alt_down,
+                        shift: shift_down,
+                        meta: false,
+                    });
+                }
+                return LRESULT(1);
+            }
+        }
+    }
+
     if !(CAPTURE_ENABLED.load(Ordering::Relaxed) && check_session_foreground()) {
         return CallNextHookEx(None, n_code, w_param, l_param);
     }
 
-    let alt_down = is_vk_down(VK_MENU.0) || is_vk_down(VK_LMENU.0) || is_vk_down(VK_RMENU.0);
-    let ctrl_down = is_vk_down(VK_CONTROL.0) || is_vk_down(VK_LCONTROL.0) || is_vk_down(VK_RCONTROL.0);
-    let shift_down = is_vk_down(VK_SHIFT.0) || is_vk_down(VK_LSHIFT.0) || is_vk_down(VK_RSHIFT.0);
-    let swap_ctrl_win = SWAP_CTRL_WIN.load(Ordering::Relaxed);
-    let win_held = WIN_LEFT_HELD.load(Ordering::Relaxed) || WIN_RIGHT_HELD.load(Ordering::Relaxed);
-
-    let is_win_key = vk == VK_LWIN.0 || vk == VK_RWIN.0;
-    let is_os_shortcut = (alt_down && (vk == VK_TAB.0 || vk == VK_F4.0 || vk == VK_SPACE.0 || vk == VK_ESCAPE.0))
+    let is_os_shortcut = (alt_down
+        && (vk == VK_TAB.0 || vk == VK_F4.0 || vk == VK_SPACE.0 || vk == VK_ESCAPE.0))
         || (ctrl_down && vk == VK_ESCAPE.0);
 
-    if is_os_shortcut || (!RAW_INPUT_ACTIVE.load(Ordering::Relaxed) && is_win_key) {
+    if is_os_shortcut {
+        if is_down {
+            if let Some(slot) = swallowed_slot(vk) {
+                slot.store(true, Ordering::Relaxed);
+            }
+        }
         let (code, key) = map_vk_to_w3c(vk, swap_ctrl_win);
         if !code.is_empty() {
-            let (out_ctrl, out_meta) = if swap_ctrl_win {
-                (win_held, ctrl_down)
-            } else {
-                (ctrl_down, win_held)
-            };
-            if let Some(tx) = HOOK_TX.get() {
-                let _ = tx.send(HookEvent::Key {
-                    action: if is_down { "keydown" } else { "keyup" },
-                    code: code.to_string(),
-                    key: key.to_string(),
-                    ctrl: out_ctrl,
-                    alt: alt_down,
-                    shift: shift_down,
-                    meta: out_meta,
-                });
-            }
+            emit_helper_event(&HookEvent::Key {
+                action: if is_down { "keydown" } else { "keyup" }.into(),
+                code: code.to_string(),
+                key: key.to_string(),
+                ctrl: ctrl_down,
+                alt: alt_down,
+                shift: shift_down,
+                meta: false,
+            });
             return LRESULT(1);
         }
     }
@@ -324,10 +480,34 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
 fn map_vk_to_w3c(vk: u16, swap_ctrl_win: bool) -> (&'static str, &'static str) {
     match vk {
-        0x5B => if swap_ctrl_win { ("ControlLeft", "Control") } else { ("MetaLeft", "Meta") },
-        0x5C => if swap_ctrl_win { ("ControlRight", "Control") } else { ("MetaRight", "Meta") },
-        0xA2 => if swap_ctrl_win { ("MetaLeft", "Meta") } else { ("ControlLeft", "Control") },
-        0xA3 => if swap_ctrl_win { ("MetaRight", "Meta") } else { ("ControlRight", "Control") },
+        0x5B => {
+            if swap_ctrl_win {
+                ("ControlLeft", "Control")
+            } else {
+                ("MetaLeft", "Meta")
+            }
+        }
+        0x5C => {
+            if swap_ctrl_win {
+                ("ControlRight", "Control")
+            } else {
+                ("MetaRight", "Meta")
+            }
+        }
+        0xA2 => {
+            if swap_ctrl_win {
+                ("MetaLeft", "Meta")
+            } else {
+                ("ControlLeft", "Control")
+            }
+        }
+        0xA3 => {
+            if swap_ctrl_win {
+                ("MetaRight", "Meta")
+            } else {
+                ("ControlRight", "Control")
+            }
+        }
         0xA0 => ("ShiftLeft", "Shift"),
         0xA1 => ("ShiftRight", "Shift"),
         0xA4 => ("AltLeft", "Alt"),

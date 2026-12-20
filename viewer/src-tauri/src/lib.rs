@@ -225,6 +225,10 @@ async fn connect_host(
 }
 
 pub fn run() {
+    if keyhook::run_helper_if_requested() {
+        return;
+    }
+
     let (tx, rx) = mpsc::channel::<HookEvent>();
 
     tauri::Builder::default()
