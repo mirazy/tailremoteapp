@@ -1,5 +1,6 @@
 #include "tr_transfer_internal.h"
 #include "tr_input.h"
+#include "tailhttp/tailhttp.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -426,4 +427,157 @@ int tr_transfer_move_staged_to_downloads(tr_transfer_t *t, const char *const *re
         }
     }
     return moved;
+}
+
+static void generate_download_token(char out[33]) {
+    uint8_t raw[16];
+    size_t got = 0;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        while (got < sizeof(raw)) {
+            ssize_t r = read(fd, raw + got, sizeof(raw) - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        close(fd);
+    }
+    if (got < sizeof(raw)) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t s = ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec ^ (uint64_t)getpid();
+        for (size_t i = got; i < sizeof(raw); ++i) {
+            s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+            raw[i] = (uint8_t)(s >> 32);
+        }
+    }
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(raw); ++i) {
+        out[i * 2]     = hex[raw[i] >> 4];
+        out[i * 2 + 1] = hex[raw[i] & 0xF];
+    }
+    out[32] = '\0';
+}
+
+static bool extract_first_file_uri_path(const char *uri_list, char *path_out, size_t path_cap) {
+    if (!uri_list || !path_out || path_cap == 0) return false;
+    const char *p = uri_list;
+    while (*p) {
+        while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *eol = p;
+        while (*eol && *eol != '\r' && *eol != '\n') eol++;
+        size_t len = (size_t)(eol - p);
+        while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
+
+        /* Skip comments and x-special/gnome-copied-files header ("copy" / "cut") */
+        if (len > 7 && strncmp(p, "file://", 7) == 0) {
+            const char *rest = p + 7;
+            size_t rest_len = len - 7;
+            if (rest_len > 9 && strncmp(rest, "localhost/", 10) == 0) {
+                rest += 9;
+                rest_len -= 9;
+            }
+            if (rest_len > 0 && rest[0] == '/' && rest_len < PATH_MAX) {
+                char encoded[PATH_MAX];
+                memcpy(encoded, rest, rest_len);
+                encoded[rest_len] = '\0';
+                if (tailhttp_percent_decode(encoded, path_out, path_cap) && path_out[0] == '/') {
+                    return true;
+                }
+            }
+        }
+        p = eol;
+    }
+    return false;
+}
+
+bool tr_transfer_poll_clipboard_file(tr_transfer_t *t,
+                                     char *token_out, size_t token_cap,
+                                     char *name_out, size_t name_cap,
+                                     uint64_t *size_out) {
+    if (!t || !token_out || token_cap < 33 || !name_out || name_cap == 0) return false;
+    char *uri_list = NULL;
+    size_t uri_len = 0;
+    if (tr_clipboard_read_uri_list(&uri_list, &uri_len) != 0 || !uri_list || uri_len == 0) {
+        free(uri_list);
+        return false;
+    }
+
+    char raw_path[PATH_MAX];
+    bool parsed = extract_first_file_uri_path(uri_list, raw_path, sizeof(raw_path));
+    free(uri_list);
+    if (!parsed) return false;
+
+    char resolved[PATH_MAX];
+    if (!realpath(raw_path, resolved)) return false;
+
+    struct stat st;
+    if (stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        return false;
+    }
+
+    /* Ignore files staged by client->host clipboard uploads to prevent echo loops */
+    if (t->clipboard_dir[0]) {
+        char stage_real[PATH_MAX];
+        if (realpath(t->clipboard_dir, stage_real)) {
+            size_t slen = strlen(stage_real);
+            if (strncmp(resolved, stage_real, slen) == 0 && resolved[slen] == '/') {
+                return false;
+            }
+        }
+    }
+
+    const char *slash = strrchr(resolved, '/');
+    const char *leaf = (slash && slash[1]) ? (slash + 1) : "file";
+    uint64_t fsize = (uint64_t)st.st_size;
+    time_t fmtime = st.st_mtime;
+
+    pthread_mutex_lock(&t->mu);
+    if (strcmp(t->last_clip_file_path, resolved) == 0 &&
+        t->last_clip_file_size == fsize &&
+        t->last_clip_file_mtime == fmtime) {
+        pthread_mutex_unlock(&t->mu);
+        return false;
+    }
+
+    snprintf(t->last_clip_file_path, sizeof(t->last_clip_file_path), "%s", resolved);
+    t->last_clip_file_size = fsize;
+    t->last_clip_file_mtime = fmtime;
+
+    char tok[33];
+    generate_download_token(tok);
+
+    tr_download_entry_t *slot = &t->downloads[t->download_next % TR_MAX_DOWNLOAD_TOKENS];
+    t->download_next++;
+    slot->in_use = true;
+    snprintf(slot->token, sizeof(slot->token), "%s", tok);
+    snprintf(slot->full_path, sizeof(slot->full_path), "%s", resolved);
+    snprintf(slot->leaf_name, sizeof(slot->leaf_name), "%s", leaf);
+    slot->size = fsize;
+    pthread_mutex_unlock(&t->mu);
+
+    snprintf(token_out, token_cap, "%s", tok);
+    snprintf(name_out, name_cap, "%s", leaf);
+    if (size_out) *size_out = fsize;
+    return true;
+}
+
+bool tr_transfer_resolve_download(tr_transfer_t *t, const char *token,
+                                  char *path_out, size_t path_cap,
+                                  char *name_out, size_t name_cap) {
+    if (!t || !token || !token[0] || !path_out || path_cap == 0) return false;
+    bool found = false;
+    pthread_mutex_lock(&t->mu);
+    for (size_t i = 0; i < TR_MAX_DOWNLOAD_TOKENS; ++i) {
+        if (t->downloads[i].in_use && tailhttp_const_time_eq(t->downloads[i].token, token)) {
+            snprintf(path_out, path_cap, "%s", t->downloads[i].full_path);
+            if (name_out && name_cap > 0) {
+                snprintf(name_out, name_cap, "%s", t->downloads[i].leaf_name);
+            }
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&t->mu);
+    return found;
 }

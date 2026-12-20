@@ -7,6 +7,7 @@
 #include <time.h>
 
 #define TR_MAX_PROBED_FOLDERS   64
+#define TR_MAX_DOWNLOAD_TOKENS  8
 
 typedef struct {
     bool in_use;
@@ -15,10 +16,23 @@ typedef struct {
     uint64_t expires_at_ms;
 } probed_folder_t;
 
+typedef struct {
+    bool in_use;
+    char token[40];
+    char full_path[PATH_MAX];
+    char leaf_name[256];
+    uint64_t size;
+} tr_download_entry_t;
+
 struct tr_transfer {
     pthread_mutex_t mu;
     probed_folder_t probed[TR_MAX_PROBED_FOLDERS];
     char clipboard_dir[PATH_MAX];
+    tr_download_entry_t downloads[TR_MAX_DOWNLOAD_TOKENS];
+    size_t download_next;
+    char last_clip_file_path[PATH_MAX];
+    uint64_t last_clip_file_size;
+    time_t last_clip_file_mtime;
 };
 
 void tr_transfer_resolve_user_dir(const char *env_override, const char *subdir, char *out, size_t cap);

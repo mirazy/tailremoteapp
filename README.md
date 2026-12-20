@@ -82,7 +82,7 @@ npm run tauri build
 ```
 
 The generated installer is written to:
-- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.1_x64-setup.exe`
+- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.2_x64-setup.exe`
 
 ## License
 

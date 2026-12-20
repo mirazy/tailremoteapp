@@ -68,6 +68,17 @@ int tr_transfer_build_uri_list(tr_transfer_t *t, const char *const *rel_paths, s
 /* Move staged clipboard/drop files into ~/Downloads as a lossless fallback. Returns count moved. */
 int tr_transfer_move_staged_to_downloads(tr_transfer_t *t, const char *const *rel_paths, size_t count);
 
+/* Poll host clipboard for newly copied local files (text/uri-list) and register a download token. */
+bool tr_transfer_poll_clipboard_file(tr_transfer_t *t,
+                                     char *token_out, size_t token_cap,
+                                     char *name_out, size_t name_cap,
+                                     uint64_t *size_out);
+
+/* Resolve a previously issued download token to its file path and leaf filename. */
+bool tr_transfer_resolve_download(tr_transfer_t *t, const char *token,
+                                  char *path_out, size_t path_cap,
+                                  char *name_out, size_t name_cap);
+
 #ifdef __cplusplus
 }
 #endif

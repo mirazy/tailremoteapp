@@ -350,3 +350,85 @@ void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     tailhttp_send_json(conn, 200, json, jlen, NULL);
     free(json);
 }
+
+void tr_host_handle_download(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+    char token[64] = {0};
+    if (!host || !host->transfer || !tailhttp_query_param(req, "token", token, sizeof(token)) ||
+        !token[0]) {
+        tailhttp_send_error(conn, 404, "File is no longer available.", NULL, false);
+        return;
+    }
+
+    char full_path[PATH_MAX] = {0};
+    char leaf_name[256] = {0};
+    if (!tr_transfer_resolve_download(host->transfer, token,
+                                      full_path, sizeof(full_path),
+                                      leaf_name, sizeof(leaf_name))) {
+        tailhttp_send_error(conn, 404, "File is no longer available.", NULL, false);
+        return;
+    }
+
+    char safe_name[256];
+    size_t slen = 0;
+    for (const char *p = leaf_name; *p && slen + 1 < sizeof(safe_name); ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20 || c == 0x7F || c == '"' || c == '\\') {
+            safe_name[slen++] = '_';
+        } else {
+            safe_name[slen++] = (char)c;
+        }
+    }
+    safe_name[slen] = '\0';
+    if (!safe_name[0]) {
+        snprintf(safe_name, sizeof(safe_name), "download");
+    }
+
+    char extra[512];
+    snprintf(extra, sizeof(extra),
+             "Content-Disposition: attachment; filename=\"%s\"\r\n"
+             "Cache-Control: no-store\r\n",
+             safe_name);
+
+    if (tailhttp_send_file(conn, full_path, "application/octet-stream", extra) != 0) {
+        tailhttp_send_error(conn, 404, "File is no longer available.", NULL, false);
+    }
+}
+
+void tr_host_poll_clipboard_files(tr_host_t *host) {
+    if (!host || !host->transfer) return;
+
+    char token[40] = {0};
+    char name[256] = {0};
+    uint64_t size = 0;
+    if (!tr_transfer_poll_clipboard_file(host->transfer,
+                                         token, sizeof(token),
+                                         name, sizeof(name),
+                                         &size)) {
+        return;
+    }
+
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    tr_jb_kv_str(&jb, "type", "clipboard-file");
+    tr_jb_kv_str(&jb, "name", name);
+    tr_jb_kv_uint(&jb, "size", size);
+    tr_jb_kv_str(&jb, "token", token);
+    tr_jb_obj_end(&jb);
+    size_t jlen = 0;
+    char *json = tr_jb_take(&jb, &jlen);
+    if (!json || jlen == 0) {
+        free(json);
+        return;
+    }
+
+    pthread_mutex_lock(&host->mu);
+    for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+        tr_session_t *s = host->sessions[i];
+        if (s && atomic_load(&s->connected) && s->rtc) {
+            tailrtc_send_datachannel(s->rtc, json, jlen);
+        }
+    }
+    pthread_mutex_unlock(&host->mu);
+    free(json);
+}

@@ -62,6 +62,116 @@ fn unique_download_path(dir: &std::path::Path, filename: &std::ffi::OsStr) -> st
     initial
 }
 
+#[cfg(target_os = "windows")]
+fn copy_file_to_clipboard(path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HANDLE, HWND};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+    };
+
+    #[repr(C)]
+    struct DropFiles {
+        p_files: u32,
+        pt_x: i32,
+        pt_y: i32,
+        f_nc: i32,
+        f_wide: i32,
+    }
+
+    const CF_HDROP: u32 = 15;
+    const DROPEFFECT_COPY: u32 = 1;
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.is_empty() {
+        return false;
+    }
+    wide.push(0);
+    wide.push(0);
+
+    let header_size = std::mem::size_of::<DropFiles>();
+    let total_bytes = header_size + wide.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(HWND::default()).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !opened {
+            return false;
+        }
+
+        let _ = EmptyClipboard();
+
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return false;
+        }
+
+        let hdr = DropFiles {
+            p_files: header_size as u32,
+            pt_x: 0,
+            pt_y: 0,
+            f_nc: 0,
+            f_wide: 1,
+        };
+        std::ptr::copy_nonoverlapping(
+            &hdr as *const DropFiles as *const u8,
+            ptr as *mut u8,
+            header_size,
+        );
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr() as *const u8,
+            (ptr as *mut u8).add(header_size),
+            wide.len() * std::mem::size_of::<u16>(),
+        );
+        let _ = GlobalUnlock(hmem);
+
+        if SetClipboardData(CF_HDROP, HANDLE(hmem.0)).is_err() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return false;
+        }
+
+        let fmt_name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
+        let effect_fmt = RegisterClipboardFormatW(PCWSTR(fmt_name.as_ptr()));
+        if effect_fmt != 0 {
+            if let Ok(heff) =
+                GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, std::mem::size_of::<u32>())
+            {
+                let eptr = GlobalLock(heff);
+                if !eptr.is_null() {
+                    *(eptr as *mut u32) = DROPEFFECT_COPY;
+                    let _ = GlobalUnlock(heff);
+                    if SetClipboardData(effect_fmt, HANDLE(heff.0)).is_err() {
+                        let _ = GlobalFree(heff);
+                    }
+                } else {
+                    let _ = GlobalFree(heff);
+                }
+            }
+        }
+
+        let _ = CloseClipboard();
+        true
+    }
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -206,19 +316,43 @@ async fn connect_host(
     let label = format!("session-{}", NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed));
 
     let dl_app = app.clone();
+    let last_download_dest: std::sync::Arc<Mutex<Option<std::path::PathBuf>>> =
+        std::sync::Arc::new(Mutex::new(None));
     let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
         .title(format!("TailRemote — {title_label}"))
         .inner_size(1440.0, 900.0)
         .background_color(tauri::window::Color(9, 12, 18, 255))
         .initialization_script(INJECT_JS)
         .on_download(move |_webview, event| {
-            if let DownloadEvent::Requested { destination, .. } = event {
-                if let Ok(dl_dir) = dl_app.path().download_dir() {
-                    let _ = std::fs::create_dir_all(&dl_dir);
-                    if let Some(name) = destination.file_name() {
-                        *destination = unique_download_path(&dl_dir, name);
+            match event {
+                DownloadEvent::Requested { destination, .. } => {
+                    if let Ok(dl_dir) = dl_app.path().download_dir() {
+                        let _ = std::fs::create_dir_all(&dl_dir);
+                        if let Some(name) = destination.file_name() {
+                            let target = unique_download_path(&dl_dir, name);
+                            if let Ok(mut guard) = last_download_dest.lock() {
+                                *guard = Some(target.clone());
+                            }
+                            *destination = target;
+                        }
                     }
                 }
+                DownloadEvent::Finished { path, success, .. } => {
+                    if success {
+                        let saved = path.or_else(|| {
+                            last_download_dest.lock().ok().and_then(|mut g| g.take())
+                        });
+                        #[cfg(target_os = "windows")]
+                        if let Some(saved_path) = saved {
+                            if saved_path.exists() {
+                                let _ = copy_file_to_clipboard(&saved_path);
+                            }
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        let _ = saved;
+                    }
+                }
+                _ => {}
             }
             true
         })

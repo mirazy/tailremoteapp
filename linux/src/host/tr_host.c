@@ -463,6 +463,13 @@ static void *reaper_thread_main(void *arg) {
         pthread_mutex_lock(&host->mu);
         bool idle_pending = host->dynamic_headless && host->headless_name[0] != '\0' &&
                             (host->idle_since_ms > 0 || host->vdisp_lease_until_ms > 0);
+        bool any_connected = false;
+        for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+            if (host->sessions[i] && atomic_load(&host->sessions[i]->connected)) {
+                any_connected = true;
+                break;
+            }
+        }
         pthread_mutex_unlock(&host->mu);
         pthread_mutex_lock(&host->reaper_mu);
         if (host->reaper_stop) break;
@@ -471,11 +478,22 @@ static void *reaper_thread_main(void *arg) {
         clock_gettime(CLOCK_MONOTONIC, &ts);
         uint64_t cur_ms = tr_host_now_ms();
         bool update_soon = (next_update_check_ms <= cur_ms + 2000ULL);
-        ts.tv_sec += (idle_pending || update_soon) ? 1 : (ts_needs_recovery ? 4 : 5);
+        if (any_connected) {
+            ts.tv_nsec += 750L * 1000L * 1000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000L;
+            }
+        } else {
+            ts.tv_sec += (idle_pending || update_soon) ? 1 : (ts_needs_recovery ? 4 : 5);
+        }
         pthread_cond_timedwait(&host->reaper_cv, &host->reaper_mu, &ts);
         if (host->reaper_stop) break;
         pthread_mutex_unlock(&host->reaper_mu);
 
+        if (any_connected) {
+            tr_host_poll_clipboard_files(host);
+        }
         tr_host_reap_stale_sessions(host);
         cleanup_idle_virtual_display(host);
         uint64_t now = tr_host_now_ms();

@@ -81,7 +81,7 @@ npm run tauri build
 ```
 
 빌드가 완료되면 설치 파일은 아래 경로에 생성됩니다.
-- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.1_x64-setup.exe`
+- `viewer/src-tauri/target/release/bundle/nsis/TailRemote Desktop_0.1.2_x64-setup.exe`
 
 ## 라이선스
 
