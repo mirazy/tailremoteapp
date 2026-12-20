@@ -30,6 +30,10 @@ pub struct TailscaleOverview {
     pub installed: bool,
     pub backend_state: String,
     pub auth_url: String,
+    pub magic_dns_enabled: bool,
+    pub https_enabled: bool,
+    pub cert_domains: Vec<String>,
+    pub self_id: String,
     pub self_hostname: String,
     pub self_dns: String,
     pub self_ip: String,
@@ -44,6 +48,10 @@ fn empty_overview(installed: bool, backend_state: &str, error: String) -> Tailsc
         installed,
         backend_state: backend_state.into(),
         auth_url: String::new(),
+        magic_dns_enabled: false,
+        https_enabled: false,
+        cert_domains: vec![],
+        self_id: String::new(),
         self_hostname: String::new(),
         self_dns: String::new(),
         self_ip: String::new(),
@@ -162,6 +170,11 @@ pub fn get_status() -> TailscaleOverview {
         .to_string();
 
     let self_node = doc.get("Self");
+    let self_id = self_node
+        .and_then(|s| s.get("ID"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let self_hostname = self_node
         .and_then(|s| s.get("HostName"))
         .and_then(|v| v.as_str())
@@ -174,6 +187,24 @@ pub fn get_status() -> TailscaleOverview {
         .trim_end_matches('.')
         .to_string();
     let self_ip = first_ipv4(self_node.and_then(|s| s.get("TailscaleIPs")));
+
+    let cert_domains: Vec<String> = doc
+        .get("CertDomains")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let https_enabled = !cert_domains.is_empty();
+    let magic_dns_enabled = doc
+        .get("CurrentTailnet")
+        .and_then(|t| t.get("MagicDNSEnabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(!self_dns.is_empty());
 
     let self_host = if !self_dns.is_empty() {
         self_dns.clone()
@@ -267,6 +298,10 @@ pub fn get_status() -> TailscaleOverview {
         installed: true,
         backend_state,
         auth_url,
+        magic_dns_enabled,
+        https_enabled,
+        cert_domains,
+        self_id,
         self_hostname,
         self_dns,
         self_ip,
@@ -304,6 +339,10 @@ pub fn trigger_login() -> Result<String, String> {
         .map_err(|e| format!("Tailscale 로그인 실행 실패: {e}"))?;
 
     Ok("Tailscale 로그인/연결을 요청했습니다. 완료 후 '새로고침'을 눌러 주세요.".into())
+}
+
+pub fn open_dns_settings() -> Result<(), String> {
+    open_in_browser("https://login.tailscale.com/admin/dns")
 }
 
 fn open_in_browser(url: &str) -> Result<(), String> {

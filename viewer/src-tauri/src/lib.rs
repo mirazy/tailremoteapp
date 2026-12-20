@@ -45,6 +45,53 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+fn aliases_file_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("설정 폴더 경로 조회 실패: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("설정 폴더 생성 실패: {e}"))?;
+    Ok(dir.join("device_aliases.json"))
+}
+
+fn load_aliases(app: &tauri::AppHandle) -> HashMap<String, String> {
+    let Ok(path) = aliases_file_path(app) else {
+        return HashMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_device_aliases(app: tauri::AppHandle) -> HashMap<String, String> {
+    load_aliases(&app)
+}
+
+#[tauri::command]
+fn set_device_alias(
+    app: tauri::AppHandle,
+    device_key: String,
+    alias: String,
+) -> Result<HashMap<String, String>, String> {
+    let key = device_key.trim().to_string();
+    if key.is_empty() {
+        return Err("기기 식별자가 비어 있습니다.".into());
+    }
+    let mut map = load_aliases(&app);
+    let trimmed = alias.trim().to_string();
+    if trimmed.is_empty() {
+        map.remove(&key);
+    } else {
+        map.insert(key, trimmed);
+    }
+    let path = aliases_file_path(&app)?;
+    let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+    std::fs::write(path, json).map_err(|e| format!("별칭 저장 실패: {e}"))?;
+    Ok(map)
+}
+
 #[tauri::command]
 fn get_tailscale_status() -> tailscale::TailscaleOverview {
     tailscale::get_status()
@@ -53,6 +100,11 @@ fn get_tailscale_status() -> tailscale::TailscaleOverview {
 #[tauri::command]
 fn launch_tailscale_login() -> Result<String, String> {
     tailscale::trigger_login()
+}
+
+#[tauri::command]
+fn open_tailscale_dns_settings() -> Result<(), String> {
+    tailscale::open_dns_settings()
 }
 
 #[tauri::command]
@@ -96,8 +148,13 @@ async fn connect_host(
     url: String,
     capture_on_connect: bool,
     swap_ctrl_win: bool,
+    display_name: Option<String>,
 ) -> Result<(), String> {
     let parsed = url::Url::parse(&url).map_err(|e| format!("Invalid URL: {e}"))?;
+    let title_label = display_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| url.clone());
 
     // If this exact host URL is already open, focus its existing window instead of closing others.
     let existing_label = sessions_map()
@@ -111,6 +168,7 @@ async fn connect_host(
 
     if let Some(label) = existing_label {
         if let Some(existing_win) = app.get_webview_window(&label) {
+            let _ = existing_win.set_title(&format!("TailRemote — {title_label}"));
             let _ = existing_win.unminimize();
             let _ = existing_win.show();
             let _ = existing_win.set_focus();
@@ -123,7 +181,7 @@ async fn connect_host(
     let label = format!("session-{}", NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed));
 
     let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
-        .title(format!("TailRemote — {url}"))
+        .title(format!("TailRemote — {title_label}"))
         .inner_size(1440.0, 900.0)
         .background_color(tauri::window::Color(9, 12, 18, 255))
         .initialization_script(INJECT_JS)
@@ -171,8 +229,11 @@ pub fn run() {
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            get_device_aliases,
+            set_device_alias,
             get_tailscale_status,
             launch_tailscale_login,
+            open_tailscale_dns_settings,
             set_capture,
             get_capture,
             set_swap_ctrl_win,

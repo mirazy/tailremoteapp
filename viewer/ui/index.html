@@ -242,6 +242,32 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .peer-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .btn.sm {
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .rename-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .rename-input {
+      padding: 5px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--accent);
+      background: #0a0f18;
+      color: var(--text);
+      font-size: 13.5px;
+      min-width: 170px;
+      outline: none;
+    }
 
     details.manual {
       margin-top: 22px;
@@ -305,12 +331,21 @@
       <button id="loginBtn" class="btn primary" type="button">Tailscale 로그인</button>
     </div>
 
+    <div id="httpsBanner" class="banner" hidden>
+      <div>
+        <h2>Tailscale HTTPS 인증서가 비활성화되어 있습니다</h2>
+        <p id="httpsDesc">원격 연결(포트 7443)을 사용하려면 Tailscale Admin Console에서 MagicDNS와 HTTPS Certificates를 활성화한 뒤 새로고침하세요.</p>
+      </div>
+      <button id="httpsSettingsBtn" class="btn primary" type="button">Tailscale DNS 설정</button>
+    </div>
+
     <div id="selfCard" class="self-card" hidden>
       <div class="self-meta">
         <h2>
           <span class="dot online"></span>
           <span id="selfName">현재 PC</span>
           <span class="os-tag">THIS PC</span>
+          <span id="httpsTag" class="os-tag"></span>
         </h2>
         <div id="selfUrl" class="self-url"></div>
         <div id="selfDesc" class="self-desc">다른 기기나 스마트폰으로 QR 코드를 스캔해 이 PC에 연결할 수 있습니다.</div>
@@ -357,6 +392,10 @@
     const loginTitle = document.getElementById('loginTitle');
     const loginDesc = document.getElementById('loginDesc');
     const loginBtn = document.getElementById('loginBtn');
+    const httpsBanner = document.getElementById('httpsBanner');
+    const httpsDesc = document.getElementById('httpsDesc');
+    const httpsSettingsBtn = document.getElementById('httpsSettingsBtn');
+    const httpsTag = document.getElementById('httpsTag');
     const selfCard = document.getElementById('selfCard');
     const selfName = document.getElementById('selfName');
     const selfUrlEl = document.getElementById('selfUrl');
@@ -373,13 +412,31 @@
     const msgEl = document.getElementById('msg');
 
     let currentSelfUrl = '';
+    let deviceAliases = {};
+    let latestPeers = [];
+    let editingPeerKey = null;
 
     function setMsg(text, isErr = false) {
       msgEl.textContent = text || '';
       msgEl.className = isErr ? 'msg err' : 'msg';
     }
 
-    async function connectTo(url, os = '') {
+    function getPeerKey(p) {
+      return p.id || p.dns_name || p.ip || p.hostname || '';
+    }
+
+    async function saveAlias(deviceKey, alias) {
+      try {
+        deviceAliases = await invoke('set_device_alias', { deviceKey, alias });
+        editingPeerKey = null;
+        renderPeers(latestPeers);
+        setMsg(alias.trim() ? '기기 이름을 저장했습니다.' : '기본 Tailscale 이름으로 복원했습니다.');
+      } catch (e) {
+        setMsg(String(e), true);
+      }
+    }
+
+    async function connectTo(url, os = '', displayName = '') {
       setMsg('');
       const swap = autoMacSwap.checked && os === 'macos';
       try {
@@ -387,6 +444,7 @@
           url,
           captureOnConnect: captureCheck.checked,
           swapCtrlWin: swap,
+          displayName: displayName || null,
         });
       } catch (e) {
         setMsg(String(e), true);
@@ -394,8 +452,9 @@
     }
 
     function renderPeers(peers) {
+      latestPeers = peers || [];
       peerList.innerHTML = '';
-      if (!peers || peers.length === 0) {
+      if (latestPeers.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'peer offline';
         empty.innerHTML = '<div class="peer-main"><div class="peer-head">표시할 기기가 없습니다</div><div class="peer-sub">Tailscale에 로그인되어 있고 다른 기기가 같은 Tailnet에 연결되어 있는지 확인하세요.</div></div>';
@@ -403,7 +462,12 @@
         return;
       }
 
-      for (const p of peers) {
+      for (const p of latestPeers) {
+        const key = getPeerKey(p);
+        const originalName = p.hostname || p.dns_name || p.ip;
+        const customName = deviceAliases[key] || '';
+        const displayName = customName || originalName;
+
         const row = document.createElement('div');
         row.className = 'peer' + (p.online ? '' : ' offline');
 
@@ -414,30 +478,84 @@
         head.className = 'peer-head';
         const dot = document.createElement('span');
         dot.className = 'dot ' + (p.online ? 'online' : '');
-        const name = document.createElement('span');
-        name.textContent = p.hostname || p.dns_name || p.ip;
-        const osTag = document.createElement('span');
-        osTag.className = 'os-tag';
-        osTag.textContent = p.os || 'unknown';
-        head.append(dot, name, osTag);
+        head.append(dot);
+
+        if (editingPeerKey === key) {
+          const renameRow = document.createElement('div');
+          renameRow.className = 'rename-row';
+          const input = document.createElement('input');
+          input.type = 'text';
+          input.className = 'rename-input';
+          input.value = customName || originalName;
+          input.placeholder = originalName + ' (비우면 원래 이름)';
+          const saveBtn = document.createElement('button');
+          saveBtn.type = 'button';
+          saveBtn.className = 'btn primary sm';
+          saveBtn.textContent = '저장';
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn sm';
+          cancelBtn.textContent = '취소';
+
+          const commit = () => {
+            const next = input.value.trim();
+            saveAlias(key, next === originalName ? '' : next);
+          };
+          saveBtn.onclick = commit;
+          cancelBtn.onclick = () => {
+            editingPeerKey = null;
+            renderPeers(latestPeers);
+          };
+          input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') commit();
+            if (e.key === 'Escape') {
+              editingPeerKey = null;
+              renderPeers(latestPeers);
+            }
+          });
+          renameRow.append(input, saveBtn, cancelBtn);
+          head.append(renameRow);
+          setTimeout(() => { input.focus(); input.select(); }, 0);
+        } else {
+          const name = document.createElement('span');
+          name.textContent = displayName;
+          const osTag = document.createElement('span');
+          osTag.className = 'os-tag';
+          osTag.textContent = p.os || 'unknown';
+          head.append(name, osTag);
+        }
 
         const sub = document.createElement('div');
         sub.className = 'peer-sub';
         const connLabel = p.online
           ? (p.cur_addr ? 'Direct' : (p.relay ? `Relay (${p.relay})` : 'Online'))
           : 'Offline';
-        sub.textContent = `${connLabel} · ${p.dns_name || p.ip} (${p.ip})`;
+        const origPart = customName && customName !== originalName ? ` · ${originalName}` : '';
+        sub.textContent = `${connLabel}${origPart} · ${p.dns_name || p.ip} (${p.ip})`;
 
         main.append(head, sub);
+
+        const actions = document.createElement('div');
+        actions.className = 'peer-actions';
+
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'btn sm';
+        renameBtn.textContent = '이름 변경';
+        renameBtn.onclick = () => {
+          editingPeerKey = key;
+          renderPeers(latestPeers);
+        };
 
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = p.online ? 'btn primary' : 'btn';
         btn.textContent = '연결';
         btn.disabled = !p.url;
-        btn.onclick = () => connectTo(p.url, p.os);
+        btn.onclick = () => connectTo(p.url, p.os, displayName);
 
-        row.append(main, btn);
+        actions.append(renameBtn, btn);
+        row.append(main, actions);
         peerList.appendChild(row);
       }
     }
@@ -451,11 +569,16 @@
       statusText.textContent = 'Tailscale 상태 확인 중…';
       statusDot.className = 'dot';
       try {
-        const st = await invoke('get_tailscale_status');
+        const [st, aliases] = await Promise.all([
+          invoke('get_tailscale_status'),
+          invoke('get_device_aliases').catch(() => ({})),
+        ]);
+        deviceAliases = aliases || {};
         if (!st.installed) {
           statusDot.className = 'dot err';
           statusText.textContent = 'Tailscale 미설치';
           loginBanner.hidden = false;
+          httpsBanner.hidden = true;
           selfCard.hidden = true;
           loginTitle.textContent = 'Tailscale이 설치되어 있지 않습니다';
           loginDesc.textContent = st.error || 'Windows용 Tailscale을 설치하고 로그인한 뒤 새로고침을 눌러 주세요.';
@@ -468,6 +591,7 @@
           statusDot.className = 'dot warn';
           statusText.textContent = `로그인 필요 (${st.backend_state})`;
           loginBanner.hidden = false;
+          httpsBanner.hidden = true;
           selfCard.hidden = true;
           loginTitle.textContent = 'Tailscale 로그인이 필요합니다';
           loginDesc.textContent = st.error || '아래 버튼을 눌러 Tailscale 계정에 로그인하면 연결 가능한 기기 목록이 표시됩니다.';
@@ -476,14 +600,25 @@
           return;
         }
 
-        statusDot.className = 'dot online';
-        statusText.textContent = `연결됨 · ${st.self_hostname || st.self_ip}`;
+        statusDot.className = st.https_enabled ? 'dot online' : 'dot warn';
+        statusText.textContent = st.https_enabled
+          ? `연결됨 · ${st.self_hostname || st.self_ip}`
+          : `HTTPS 비활성 · ${st.self_hostname || st.self_ip}`;
         loginBanner.hidden = true;
+        httpsBanner.hidden = Boolean(st.https_enabled);
+        if (!st.https_enabled) {
+          httpsDesc.textContent = st.magic_dns_enabled
+            ? 'MagicDNS는 활성화되어 있지만 HTTPS Certificates가 꺼져 있습니다. Tailscale Admin Console에서 HTTPS를 켜고 새로고침하세요.'
+            : '원격 연결(포트 7443)을 사용하려면 Tailscale Admin Console에서 MagicDNS와 HTTPS Certificates를 모두 활성화한 뒤 새로고침하세요.';
+        }
 
         currentSelfUrl = st.self_url || '';
         if (currentSelfUrl) {
           selfCard.hidden = false;
           selfName.textContent = st.self_hostname || '현재 PC';
+          httpsTag.textContent = st.https_enabled ? 'HTTPS ON' : 'HTTPS OFF';
+          httpsTag.style.color = st.https_enabled ? '#86efac' : '#fcd34d';
+          httpsTag.style.borderColor = st.https_enabled ? 'rgba(34,197,94,0.35)' : 'rgba(245,158,11,0.45)';
           selfUrlEl.textContent = currentSelfUrl;
           selfDesc.textContent = `Tailscale IP: ${st.self_ip} · 스마트폰/다른 기기로 QR 스캔하여 연결`;
           selfQr.innerHTML = st.self_qr_svg || '';
@@ -515,6 +650,14 @@
       try {
         const res = await invoke('launch_tailscale_login');
         setMsg(res);
+      } catch (e) {
+        setMsg(String(e), true);
+      }
+    });
+
+    httpsSettingsBtn.addEventListener('click', async () => {
+      try {
+        await invoke('open_tailscale_dns_settings');
       } catch (e) {
         setMsg(String(e), true);
       }

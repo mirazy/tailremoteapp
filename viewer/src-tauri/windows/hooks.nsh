@@ -1,7 +1,10 @@
 !macro NSIS_HOOK_PREINSTALL
-  ; Stop any running TailRemote Remote Unlock Service before overwriting host binaries.
+  ; Stop any running TailRemote Remote Unlock Service & host process before overwriting binaries
+  ; (critical for /S silent remote updates so host\TailRemote.exe is never file-locked).
   nsExec::ExecToLog 'sc.exe stop TailRemote'
-  Sleep 1000
+  Sleep 2000
+  nsExec::ExecToLog 'taskkill /F /IM TailRemote.exe'
+  Sleep 500
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
