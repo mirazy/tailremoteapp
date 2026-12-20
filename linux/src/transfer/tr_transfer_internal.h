@@ -33,6 +33,9 @@ struct tr_transfer {
     char last_clip_file_path[PATH_MAX];
     uint64_t last_clip_file_size;
     time_t last_clip_file_mtime;
+    bool has_last_clip_text;
+    uint64_t last_clip_text_hash;
+    size_t last_clip_text_len;
 };
 
 void tr_transfer_resolve_user_dir(const char *env_override, const char *subdir, char *out, size_t cap);

@@ -193,6 +193,21 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     return rc;
 }
 
+static bool read_clipboard_type_utf8(const char *mime, size_t max_bytes,
+                                     char **data_out, size_t *len_out) {
+    uint8_t *raw = NULL;
+    size_t raw_len = 0;
+    const char *argv[] = { "wl-paste", "--no-newline", "--type", mime, NULL };
+    if (run_capture_stdout(argv, TR_CLIP_TIMEOUT_MS, max_bytes, &raw, &raw_len) != 0 ||
+        !raw || raw_len == 0) {
+        free(raw);
+        return false;
+    }
+    *data_out = (char *)raw;
+    *len_out = raw_len;
+    return true;
+}
+
 int tr_clipboard_read_uri_list(char **data_out, size_t *len_out) {
     if (!data_out || !len_out) {
         return -1;
@@ -210,30 +225,63 @@ int tr_clipboard_read_uri_list(char **data_out, size_t *len_out) {
     }
 
     const char *types_str = (const char *)types_buf;
-    const char *chosen = NULL;
-    if (mime_list_contains(types_str, "text/uri-list")) {
-        chosen = "text/uri-list";
-    } else if (mime_list_contains(types_str, "x-special/gnome-copied-files")) {
-        chosen = "x-special/gnome-copied-files";
+    const bool has_uri = mime_list_contains(types_str, "text/uri-list");
+    const bool has_gnome = mime_list_contains(types_str, "x-special/gnome-copied-files");
+    free(types_buf);
+
+    if (has_uri && read_clipboard_type_utf8("text/uri-list", TR_CLIP_MAX_BYTES, data_out, len_out)) {
+        return 0;
+    }
+    if (has_gnome && read_clipboard_type_utf8("x-special/gnome-copied-files", TR_CLIP_MAX_BYTES, data_out, len_out)) {
+        return 0;
+    }
+    return -1;
+}
+
+tr_clip_kind_t tr_clipboard_read_any(char **data_out, size_t *len_out) {
+    if (!data_out || !len_out) {
+        return TR_CLIP_KIND_NONE;
+    }
+    *data_out = NULL;
+    *len_out = 0;
+
+    const char *list_argv[] = { "wl-paste", "--list-types", NULL };
+    uint8_t *types_buf = NULL;
+    size_t types_len = 0;
+    if (run_capture_stdout(list_argv, 1000, TR_CLIP_TYPES_CAP, &types_buf, &types_len) != 0 ||
+        !types_buf) {
+        free(types_buf);
+        return TR_CLIP_KIND_NONE;
+    }
+
+    const char *types_str = (const char *)types_buf;
+    if (mime_list_contains(types_str, "x-kde-passwordManagerHint")) {
+        free(types_buf);
+        return TR_CLIP_KIND_NONE;
+    }
+
+    const bool has_uri = mime_list_contains(types_str, "text/uri-list");
+    const bool has_gnome = mime_list_contains(types_str, "x-special/gnome-copied-files");
+    const char *text_mime = NULL;
+    if (mime_list_contains(types_str, "text/plain;charset=utf-8")) {
+        text_mime = "text/plain;charset=utf-8";
+    } else if (mime_list_contains(types_str, "text/plain")) {
+        text_mime = "text/plain";
+    } else if (mime_list_contains(types_str, "UTF8_STRING")) {
+        text_mime = "UTF8_STRING";
     }
     free(types_buf);
 
-    if (!chosen) {
-        return -1;
+    if (has_uri && read_clipboard_type_utf8("text/uri-list", TR_CLIP_MAX_BYTES, data_out, len_out)) {
+        return TR_CLIP_KIND_FILE;
     }
-
-    uint8_t *raw = NULL;
-    size_t raw_len = 0;
-    const char *argv[] = { "wl-paste", "--no-newline", "--type", chosen, NULL };
-    if (run_capture_stdout(argv, TR_CLIP_TIMEOUT_MS, TR_CLIP_MAX_BYTES, &raw, &raw_len) != 0 ||
-        !raw) {
-        free(raw);
-        return -1;
+    if (has_gnome && read_clipboard_type_utf8("x-special/gnome-copied-files", TR_CLIP_MAX_BYTES, data_out, len_out)) {
+        return TR_CLIP_KIND_FILE;
     }
-
-    *data_out = (char *)raw;
-    *len_out = raw_len;
-    return 0;
+    if (text_mime && read_clipboard_type_utf8(text_mime, 2 * 1024 * 1024 + 1, data_out, len_out)) {
+        return TR_CLIP_KIND_TEXT;
+    }
+    return TR_CLIP_KIND_NONE;
 }
 
 int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {

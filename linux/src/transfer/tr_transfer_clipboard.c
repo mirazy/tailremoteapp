@@ -122,16 +122,38 @@ char *tr_transfer_clipboard_get_text(tr_transfer_t *t) {
     return (char *)data;
 }
 
+static uint64_t fnv1a_64(const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void record_local_clip_text(tr_transfer_t *t, const char *text, size_t len) {
+    if (!t || !text) return;
+    uint64_t h = fnv1a_64(text, len);
+    pthread_mutex_lock(&t->mu);
+    t->has_last_clip_text = true;
+    t->last_clip_text_hash = h;
+    t->last_clip_text_len = len;
+    pthread_mutex_unlock(&t->mu);
+}
+
 int tr_transfer_clipboard_set_text(tr_transfer_t *t, const char *text, size_t len) {
-    (void)t;
     if (!text) return -1;
+    record_local_clip_text(t, text, len);
     return tr_clipboard_write("text/plain;charset=utf-8", (const uint8_t *)text, len);
 }
 
 int tr_transfer_clipboard_set_html(tr_transfer_t *t, const char *html, size_t html_len,
                                    const char *fallback_text, size_t text_len) {
-    (void)t;
     if (!html) return -1;
+    if (fallback_text && text_len > 0) {
+        record_local_clip_text(t, fallback_text, text_len);
+    }
     if (tr_clipboard_write("text/html", (const uint8_t *)html, html_len) == 0) {
         return 0;
     }
@@ -487,28 +509,21 @@ static bool extract_first_file_uri_path(const char *uri_list, char *path_out, si
     return false;
 }
 
-bool tr_transfer_poll_clipboard_file(tr_transfer_t *t,
-                                     char *token_out, size_t token_cap,
-                                     char *name_out, size_t name_cap,
-                                     uint64_t *size_out) {
-    if (!t || !token_out || token_cap < 33 || !name_out || name_cap == 0) return false;
-    char *uri_list = NULL;
-    size_t uri_len = 0;
-    if (tr_clipboard_read_uri_list(&uri_list, &uri_len) != 0 || !uri_list || uri_len == 0) {
-        free(uri_list);
+static bool register_clipboard_file_uri(tr_transfer_t *t,
+                                        const char *uri_list,
+                                        char *token_out, size_t token_cap,
+                                        char *name_out, size_t name_cap,
+                                        uint64_t *size_out) {
+    char raw_path[PATH_MAX];
+    if (!extract_first_file_uri_path(uri_list, raw_path, sizeof(raw_path))) {
         return false;
     }
-
-    char raw_path[PATH_MAX];
-    bool parsed = extract_first_file_uri_path(uri_list, raw_path, sizeof(raw_path));
-    free(uri_list);
-    if (!parsed) return false;
 
     char resolved[PATH_MAX];
     if (!realpath(raw_path, resolved)) return false;
 
     struct stat st;
-    if (stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+    if (stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
         return false;
     }
 
@@ -539,6 +554,7 @@ bool tr_transfer_poll_clipboard_file(tr_transfer_t *t,
     snprintf(t->last_clip_file_path, sizeof(t->last_clip_file_path), "%s", resolved);
     t->last_clip_file_size = fsize;
     t->last_clip_file_mtime = fmtime;
+    t->has_last_clip_text = false;
 
     char tok[33];
     generate_download_token(tok);
@@ -556,6 +572,85 @@ bool tr_transfer_poll_clipboard_file(tr_transfer_t *t,
     snprintf(name_out, name_cap, "%s", leaf);
     if (size_out) *size_out = fsize;
     return true;
+}
+
+bool tr_transfer_poll_clipboard(tr_transfer_t *t, tr_clipboard_poll_result_t *out) {
+    if (!t || !out) return false;
+    memset(out, 0, sizeof(*out));
+
+    char *raw = NULL;
+    size_t raw_len = 0;
+    tr_clip_kind_t kind = tr_clipboard_read_any(&raw, &raw_len);
+    if (kind == TR_CLIP_KIND_NONE || !raw || raw_len == 0) {
+        free(raw);
+        return false;
+    }
+
+    if (kind == TR_CLIP_KIND_FILE) {
+        bool ok = register_clipboard_file_uri(t, raw,
+                                              out->token, sizeof(out->token),
+                                              out->name, sizeof(out->name),
+                                              &out->size);
+        free(raw);
+        if (ok) {
+            out->type = TR_CLIP_EVENT_FILE;
+            return true;
+        }
+        return false;
+    }
+
+    if (kind == TR_CLIP_KIND_TEXT) {
+        static const size_t kMaxTextBytes = 2u * 1024u * 1024u;
+        static const size_t kMaxInlineBytes = 64u * 1024u;
+        if (raw_len > kMaxTextBytes) {
+            free(raw);
+            return false;
+        }
+        uint64_t h = fnv1a_64(raw, raw_len);
+        pthread_mutex_lock(&t->mu);
+        if (t->has_last_clip_text &&
+            t->last_clip_text_hash == h &&
+            t->last_clip_text_len == raw_len) {
+            pthread_mutex_unlock(&t->mu);
+            free(raw);
+            return false;
+        }
+        t->has_last_clip_text = true;
+        t->last_clip_text_hash = h;
+        t->last_clip_text_len = raw_len;
+        t->last_clip_file_path[0] = '\0';
+        pthread_mutex_unlock(&t->mu);
+
+        out->type = TR_CLIP_EVENT_TEXT;
+        if (raw_len <= kMaxInlineBytes) {
+            out->text = raw;
+            out->text_len = raw_len;
+            out->fetch_only = false;
+        } else {
+            free(raw);
+            out->fetch_only = true;
+        }
+        return true;
+    }
+
+    free(raw);
+    return false;
+}
+
+bool tr_transfer_poll_clipboard_file(tr_transfer_t *t,
+                                     char *token_out, size_t token_cap,
+                                     char *name_out, size_t name_cap,
+                                     uint64_t *size_out) {
+    if (!t || !token_out || token_cap < 33 || !name_out || name_cap == 0) return false;
+    char *uri_list = NULL;
+    size_t uri_len = 0;
+    if (tr_clipboard_read_uri_list(&uri_list, &uri_len) != 0 || !uri_list || uri_len == 0) {
+        free(uri_list);
+        return false;
+    }
+    bool ok = register_clipboard_file_uri(t, uri_list, token_out, token_cap, name_out, name_cap, size_out);
+    free(uri_list);
+    return ok;
 }
 
 bool tr_transfer_resolve_download(tr_transfer_t *t, const char *token,

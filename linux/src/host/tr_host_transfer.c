@@ -397,24 +397,38 @@ void tr_host_handle_download(tr_host_t *host, tailhttp_conn_t *conn, const tailh
 void tr_host_poll_clipboard_files(tr_host_t *host) {
     if (!host || !host->transfer) return;
 
-    char token[40] = {0};
-    char name[256] = {0};
-    uint64_t size = 0;
-    if (!tr_transfer_poll_clipboard_file(host->transfer,
-                                         token, sizeof(token),
-                                         name, sizeof(name),
-                                         &size)) {
+    tr_clipboard_poll_result_t ev;
+    if (!tr_transfer_poll_clipboard(host->transfer, &ev)) {
         return;
     }
 
     tr_jb_t jb;
-    tr_jb_init(&jb, 512);
-    tr_jb_obj_begin(&jb);
-    tr_jb_kv_str(&jb, "type", "clipboard-file");
-    tr_jb_kv_str(&jb, "name", name);
-    tr_jb_kv_uint(&jb, "size", size);
-    tr_jb_kv_str(&jb, "token", token);
-    tr_jb_obj_end(&jb);
+    if (ev.type == TR_CLIP_EVENT_FILE) {
+        tr_jb_init(&jb, 512);
+        tr_jb_obj_begin(&jb);
+        tr_jb_kv_str(&jb, "type", "clipboard-file");
+        tr_jb_kv_str(&jb, "name", ev.name);
+        tr_jb_kv_uint(&jb, "size", ev.size);
+        tr_jb_kv_str(&jb, "token", ev.token);
+        tr_jb_obj_end(&jb);
+        fprintf(stderr, "[tailremote] clipboard-file: %s (%llu bytes)\n",
+                ev.name, (unsigned long long)ev.size);
+    } else if (ev.type == TR_CLIP_EVENT_TEXT) {
+        tr_jb_init(&jb, ev.fetch_only ? 128 : (ev.text_len + 128));
+        tr_jb_obj_begin(&jb);
+        tr_jb_kv_str(&jb, "type", "clipboard-text");
+        if (ev.fetch_only) {
+            tr_jb_kv_bool(&jb, "fetch", true);
+        } else {
+            tr_jb_kv_str(&jb, "text", ev.text ? ev.text : "");
+        }
+        tr_jb_obj_end(&jb);
+        free(ev.text);
+    } else {
+        free(ev.text);
+        return;
+    }
+
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);
     if (!json || jlen == 0) {

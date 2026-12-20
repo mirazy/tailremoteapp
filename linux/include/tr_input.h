@@ -62,8 +62,15 @@ void tr_input_set_idle_inhibit(tr_input_t *in, bool active);
 
 /* Rich clipboard via ext-data-control-v1 / zwlr-data-control-v1.
  * On success, *data_out is heap-allocated and NUL-terminated at (*data_out)[*len_out]; caller frees *data_out. */
+typedef enum {
+    TR_CLIP_KIND_NONE = 0,
+    TR_CLIP_KIND_FILE = 1,
+    TR_CLIP_KIND_TEXT = 2,
+} tr_clip_kind_t;
+
 int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_t *len_out);
 int tr_clipboard_read_uri_list(char **data_out, size_t *len_out);
+tr_clip_kind_t tr_clipboard_read_any(char **data_out, size_t *len_out);
 int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len);
 
 /* Dynamic drag-drop target probe (Phase 2) via hyprctl clients + /proc/<pid>/cwd. */

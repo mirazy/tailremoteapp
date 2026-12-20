@@ -454,7 +454,7 @@ static void *reaper_thread_main(void *arg) {
         uint64_t cur_ms = tr_host_now_ms();
         bool update_soon = (next_update_check_ms <= cur_ms + 2000ULL);
         if (any_connected) {
-            ts.tv_nsec += 750L * 1000L * 1000L;
+            ts.tv_nsec += 500L * 1000L * 1000L;
             if (ts.tv_nsec >= 1000000000L) {
                 ts.tv_sec += 1;
                 ts.tv_nsec -= 1000000000L;
