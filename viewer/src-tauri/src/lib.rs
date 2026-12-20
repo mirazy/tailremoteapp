@@ -425,8 +425,51 @@ async fn connect_host(
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+static SINGLE_INSTANCE_HANDLE: OnceLock<isize> = OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn ensure_single_instance() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    let mutex_name: Vec<u16> = "Local\\TailRemoteDesktop.SingleInstance\0"
+        .encode_utf16()
+        .collect();
+    unsafe {
+        let Ok(handle) = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) else {
+            return true;
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let title: Vec<u16> = "TailRemote Desktop\0".encode_utf16().collect();
+            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            let _ = CloseHandle(handle);
+            return false;
+        }
+        let _ = SINGLE_INSTANCE_HANDLE.set(handle.0 as isize);
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_single_instance() -> bool {
+    true
+}
+
 pub fn run() {
     if keyhook::run_helper_if_requested() {
+        return;
+    }
+
+    if !ensure_single_instance() {
         return;
     }
 
