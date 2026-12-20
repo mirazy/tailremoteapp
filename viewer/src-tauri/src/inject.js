@@ -95,6 +95,9 @@
 
     lastAutoToastKey = key;
     lastAutoToastAt = now;
+    if (window.__tailremoteShowLocalToast) {
+      window.__tailremoteShowLocalToast('원격 파일 다운로드 중...');
+    }
     setTimeout(() => {
       try {
         actionBtn.click();

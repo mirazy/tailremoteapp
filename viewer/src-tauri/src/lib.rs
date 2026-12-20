@@ -62,12 +62,24 @@ fn unique_download_path(dir: &std::path::Path, filename: &std::ffi::OsStr) -> st
     initial
 }
 
+fn append_debug_log(msg: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("tailremote-desktop.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn copy_file_to_clipboard(owner_hwnd: isize, path: &std::path::Path) -> bool {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+    use windows::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HWND};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
@@ -91,6 +103,7 @@ fn copy_file_to_clipboard(owner_hwnd: isize, path: &std::path::Path) -> bool {
     let clean_str = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
     let mut wide: Vec<u16> = std::ffi::OsStr::new(clean_str).encode_wide().collect();
     if wide.is_empty() {
+        append_debug_log("clipboard: empty path");
         return false;
     }
     wide.push(0);
@@ -110,13 +123,20 @@ fn copy_file_to_clipboard(owner_hwnd: isize, path: &std::path::Path) -> bool {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         if !opened {
+            append_debug_log(&format!(
+                "clipboard: OpenClipboard(hwnd={owner_hwnd}) failed err={:?}",
+                GetLastError()
+            ));
             return false;
         }
 
-        let _ = EmptyClipboard();
+        if let Err(e) = EmptyClipboard() {
+            append_debug_log(&format!("clipboard: EmptyClipboard failed: {e:?}"));
+        }
 
         let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes) else {
             let _ = CloseClipboard();
+            append_debug_log("clipboard: GlobalAlloc failed");
             return false;
         };
 
@@ -124,6 +144,7 @@ fn copy_file_to_clipboard(owner_hwnd: isize, path: &std::path::Path) -> bool {
         if ptr.is_null() {
             let _ = GlobalFree(hmem);
             let _ = CloseClipboard();
+            append_debug_log("clipboard: GlobalLock failed");
             return false;
         }
 
@@ -146,9 +167,10 @@ fn copy_file_to_clipboard(owner_hwnd: isize, path: &std::path::Path) -> bool {
         );
         let _ = GlobalUnlock(hmem);
 
-        if SetClipboardData(CF_HDROP, HANDLE(hmem.0)).is_err() {
+        if let Err(e) = SetClipboardData(CF_HDROP, HANDLE(hmem.0)) {
             let _ = GlobalFree(hmem);
             let _ = CloseClipboard();
+            append_debug_log(&format!("clipboard: SetClipboardData(CF_HDROP) failed: {e:?}"));
             return false;
         }
 
@@ -172,6 +194,7 @@ fn copy_file_to_clipboard(owner_hwnd: isize, path: &std::path::Path) -> bool {
         }
 
         let _ = CloseClipboard();
+        append_debug_log(&format!("clipboard: copied CF_HDROP ok: {clean_str}"));
         true
     }
 }
@@ -330,11 +353,19 @@ async fn connect_host(
         .initialization_script(INJECT_JS)
         .on_download(move |webview, event| {
             match event {
-                DownloadEvent::Requested { destination, .. } => {
+                DownloadEvent::Requested { url, destination } => {
+                    append_debug_log(&format!(
+                        "download Requested: url={url} dest={}",
+                        destination.display()
+                    ));
                     if let Ok(dl_dir) = dl_app.path().download_dir() {
                         let _ = std::fs::create_dir_all(&dl_dir);
                         if let Some(name) = destination.file_name() {
                             let target = unique_download_path(&dl_dir, name);
+                            append_debug_log(&format!(
+                                "download target set: {}",
+                                target.display()
+                            ));
                             if let Ok(mut guard) = last_download_dest.lock() {
                                 *guard = Some(target.clone());
                             }
@@ -343,6 +374,9 @@ async fn connect_host(
                     }
                 }
                 DownloadEvent::Finished { path, success, .. } => {
+                    append_debug_log(&format!(
+                        "download Finished: success={success} path={path:?}"
+                    ));
                     if success {
                         let saved = path.or_else(|| {
                             last_download_dest.lock().ok().and_then(|mut g| g.take())
@@ -376,6 +410,11 @@ async fn connect_host(
                                     );
                                     let _ = webview.eval(&js);
                                 }
+                            } else {
+                                append_debug_log(&format!(
+                                    "download Finished but file missing: {}",
+                                    saved_path.display()
+                                ));
                             }
                         }
                         #[cfg(not(target_os = "windows"))]
@@ -426,37 +465,80 @@ async fn connect_host(
 }
 
 #[cfg(target_os = "windows")]
+static SINGLE_INSTANCE_LOCK: OnceLock<std::fs::File> = OnceLock::new();
+#[cfg(target_os = "windows")]
 static SINGLE_INSTANCE_HANDLE: OnceLock<isize> = OnceLock::new();
 
 #[cfg(target_os = "windows")]
-fn ensure_single_instance() -> bool {
+fn focus_existing_main_window() {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
-    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
     };
+    let title: Vec<u16> = "TailRemote Desktop\0".encode_utf16().collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
 
+#[cfg(target_os = "windows")]
+fn ensure_single_instance() -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+    };
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    // 1) Exclusive file lock (works across elevated & non-elevated launches of the same user)
+    let lock_path = std::env::temp_dir().join("tailremote-desktop.lock");
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&lock_path)
+    {
+        Ok(file) => {
+            let _ = SINGLE_INSTANCE_LOCK.set(file);
+        }
+        Err(e) => {
+            append_debug_log(&format!("single_instance: lock file busy ({e}) -> exiting"));
+            focus_existing_main_window();
+            return false;
+        }
+    }
+
+    // 2) Secondary named mutex guard (also catches ERROR_ACCESS_DENIED from elevated instances)
     let mutex_name: Vec<u16> = "Local\\TailRemoteDesktop.SingleInstance\0"
         .encode_utf16()
         .collect();
     unsafe {
-        let Ok(handle) = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) else {
-            return true;
-        };
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let title: Vec<u16> = "TailRemote Desktop\0".encode_utf16().collect();
-            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
+        match CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) {
+            Ok(handle) => {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    append_debug_log("single_instance: mutex ERROR_ALREADY_EXISTS -> exiting");
+                    focus_existing_main_window();
+                    let _ = CloseHandle(handle);
+                    return false;
+                }
+                let _ = SINGLE_INSTANCE_HANDLE.set(handle.0 as isize);
             }
-            let _ = CloseHandle(handle);
-            return false;
+            Err(e) => {
+                if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                    append_debug_log("single_instance: mutex ERROR_ACCESS_DENIED -> exiting");
+                    focus_existing_main_window();
+                    return false;
+                }
+            }
         }
-        let _ = SINGLE_INSTANCE_HANDLE.set(handle.0 as isize);
-        true
     }
+    append_debug_log("single_instance: acquired primary lock");
+    true
 }
 
 #[cfg(not(target_os = "windows"))]
