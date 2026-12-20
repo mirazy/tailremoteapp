@@ -473,9 +473,13 @@ static bool extract_first_file_uri_path(const char *uri_list, char *path_out, si
         if (len > 7 && strncmp(p, "file://", 7) == 0) {
             const char *rest = p + 7;
             size_t rest_len = len - 7;
-            if (rest_len > 9 && strncmp(rest, "localhost/", 10) == 0) {
-                rest += 9;
-                rest_len -= 9;
+            if (rest_len > 0 && rest[0] != '/') {
+                /* Handle file://<hostname>/path URIs */
+                const char *slash = memchr(rest, '/', rest_len);
+                if (slash) {
+                    rest_len -= (size_t)(slash - rest);
+                    rest = slash;
+                }
             }
             if (rest_len > 0 && rest[0] == '/' && rest_len < PATH_MAX) {
                 char encoded[PATH_MAX];

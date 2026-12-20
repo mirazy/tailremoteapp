@@ -130,6 +130,7 @@ static void on_rtc_connected(void *userdata) {
     pthread_mutex_lock(&s->host->mu);
     tr_host_refresh_idle_inhibit_locked(s->host);
     pthread_mutex_unlock(&s->host->mu);
+    tr_host_wake_reaper(s->host);
 }
 
 static void on_rtc_disconnected(void *userdata) {

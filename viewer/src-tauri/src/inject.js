@@ -99,8 +99,41 @@
       try {
         actionBtn.click();
       } catch (_) {}
-    }, 50);
+    }, 10);
   }
+
+  let localToastTimer = null;
+  window.__tailremoteShowLocalToast = function (message) {
+    if (!document.body || !message) return;
+    let el = document.getElementById('__tailremoteLocalToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = '__tailremoteLocalToast';
+      Object.assign(el.style, {
+        position: 'fixed',
+        left: '50%',
+        bottom: '22px',
+        transform: 'translateX(-50%)',
+        padding: '9px 16px',
+        borderRadius: '10px',
+        background: 'rgba(15, 23, 42, 0.92)',
+        color: '#e2e8f0',
+        border: '1px solid rgba(56, 189, 248, 0.45)',
+        font: '500 13px/1.4 system-ui, -apple-system, sans-serif',
+        boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+        zIndex: '2147483647',
+        pointerEvents: 'none',
+        transition: 'opacity 0.2s ease',
+      });
+      document.body.appendChild(el);
+    }
+    el.textContent = String(message);
+    el.style.opacity = '1';
+    if (localToastTimer) clearTimeout(localToastTimer);
+    localToastTimer = setTimeout(() => {
+      el.style.opacity = '0';
+    }, 3000);
+  };
 
   function installToastObserver() {
     if (!document.body) return;

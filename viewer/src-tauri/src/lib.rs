@@ -63,7 +63,8 @@ fn unique_download_path(dir: &std::path::Path, filename: &std::ffi::OsStr) -> st
 }
 
 #[cfg(target_os = "windows")]
-fn copy_file_to_clipboard(path: &std::path::Path) -> bool {
+fn copy_file_to_clipboard(owner_hwnd: isize, path: &std::path::Path) -> bool {
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
@@ -86,7 +87,9 @@ fn copy_file_to_clipboard(path: &std::path::Path) -> bool {
     const CF_HDROP: u32 = 15;
     const DROPEFFECT_COPY: u32 = 1;
 
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let path_str = path.to_string_lossy();
+    let clean_str = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+    let mut wide: Vec<u16> = std::ffi::OsStr::new(clean_str).encode_wide().collect();
     if wide.is_empty() {
         return false;
     }
@@ -95,15 +98,16 @@ fn copy_file_to_clipboard(path: &std::path::Path) -> bool {
 
     let header_size = std::mem::size_of::<DropFiles>();
     let total_bytes = header_size + wide.len() * std::mem::size_of::<u16>();
+    let hwnd = HWND(owner_hwnd as *mut c_void);
 
     unsafe {
         let mut opened = false;
-        for _ in 0..5 {
-            if OpenClipboard(HWND::default()).is_ok() {
+        for _ in 0..10 {
+            if OpenClipboard(hwnd).is_ok() {
                 opened = true;
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
         if !opened {
             return false;
@@ -316,6 +320,7 @@ async fn connect_host(
     let label = format!("session-{}", NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed));
 
     let dl_app = app.clone();
+    let dl_label = label.clone();
     let last_download_dest: std::sync::Arc<Mutex<Option<std::path::PathBuf>>> =
         std::sync::Arc::new(Mutex::new(None));
     let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
@@ -323,7 +328,7 @@ async fn connect_host(
         .inner_size(1440.0, 900.0)
         .background_color(tauri::window::Color(9, 12, 18, 255))
         .initialization_script(INJECT_JS)
-        .on_download(move |_webview, event| {
+        .on_download(move |webview, event| {
             match event {
                 DownloadEvent::Requested { destination, .. } => {
                     if let Ok(dl_dir) = dl_app.path().download_dir() {
@@ -345,7 +350,32 @@ async fn connect_host(
                         #[cfg(target_os = "windows")]
                         if let Some(saved_path) = saved {
                             if saved_path.exists() {
-                                let _ = copy_file_to_clipboard(&saved_path);
+                                let owner_hwnd = dl_app
+                                    .get_webview_window(&dl_label)
+                                    .and_then(|w| w.hwnd().ok())
+                                    .or_else(|| {
+                                        dl_app
+                                            .get_webview_window("main")
+                                            .and_then(|w| w.hwnd().ok())
+                                    })
+                                    .map(|h| h.0 as isize)
+                                    .unwrap_or(0);
+                                let copied = copy_file_to_clipboard(owner_hwnd, &saved_path);
+                                let fname = saved_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("file");
+                                let msg = if copied {
+                                    format!("클립보드에 복사됨 (Ctrl+V): {fname}")
+                                } else {
+                                    format!("다운로드됨 (클립보드 복사 실패): {fname}")
+                                };
+                                if let Ok(json_msg) = serde_json::to_string(&msg) {
+                                    let js = format!(
+                                        "window.__tailremoteShowLocalToast && window.__tailremoteShowLocalToast({json_msg});"
+                                    );
+                                    let _ = webview.eval(&js);
+                                }
                             }
                         }
                         #[cfg(not(target_os = "windows"))]
