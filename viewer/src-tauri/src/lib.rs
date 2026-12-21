@@ -14,20 +14,37 @@ use tauri::{
 
 const INJECT_JS: &str = include_str!("inject.js");
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct SavedWindowBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
+}
+
 #[derive(Clone, Debug)]
 struct SessionState {
     url: String,
+    bounds_key: String,
     hwnd: isize,
     capture_enabled: bool,
     swap_ctrl_win: bool,
+    last_normal_bounds: Option<(i32, i32, u32, u32)>,
 }
 
 static SESSIONS: OnceLock<Mutex<HashMap<String, SessionState>>> = OnceLock::new();
 static ACTIVE_SESSION: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static BOUNDS_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 fn sessions_map() -> &'static Mutex<HashMap<String, SessionState>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn bounds_io_lock() -> &'static Mutex<()> {
+    BOUNDS_IO_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn active_session_slot() -> &'static Mutex<Option<String>> {
@@ -244,6 +261,134 @@ fn load_aliases(app: &tauri::AppHandle) -> HashMap<String, String> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
+fn normalize_bounds_key(raw_url: &str) -> String {
+    if let Ok(u) = url::Url::parse(raw_url) {
+        let scheme = u.scheme().to_ascii_lowercase();
+        if let Some(host) = u.host_str() {
+            let host_lower = host.to_ascii_lowercase();
+            if let Some(port) = u.port() {
+                return format!("{scheme}://{host_lower}:{port}");
+            }
+            return format!("{scheme}://{host_lower}");
+        }
+    }
+    raw_url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn window_bounds_file_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("설정 폴더 경로 조회 실패: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("설정 폴더 생성 실패: {e}"))?;
+    Ok(dir.join("window_bounds.json"))
+}
+
+fn load_window_bounds(app: &tauri::AppHandle) -> HashMap<String, SavedWindowBounds> {
+    let _guard = bounds_io_lock().lock().ok();
+    let Ok(path) = window_bounds_file_path(app) else {
+        return HashMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_window_bounds_entry(app: &tauri::AppHandle, key: &str, bounds: SavedWindowBounds) {
+    if bounds.width < 320 || bounds.height < 240 {
+        return;
+    }
+    let _guard = bounds_io_lock().lock().ok();
+    let Ok(path) = window_bounds_file_path(app) else {
+        return;
+    };
+    let mut map: HashMap<String, SavedWindowBounds> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    map.insert(key.to_string(), bounds);
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn is_bounds_visible_on_monitors(
+    win: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> bool {
+    let Ok(monitors) = win.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    let right = x.saturating_add(width as i32);
+    let bottom = y.saturating_add(height as i32);
+    monitors.iter().any(|m| {
+        let mp = m.position();
+        let ms = m.size();
+        let mr = mp.x.saturating_add(ms.width as i32);
+        let mb = mp.y.saturating_add(ms.height as i32);
+        let overlap_x = right.min(mr) - x.max(mp.x);
+        let overlap_y = bottom.min(mb) - y.max(mp.y);
+        overlap_x >= 80 && overlap_y >= 40
+    })
+}
+
+fn update_session_normal_bounds(window: &tauri::Window, label: &str) {
+    if window.is_minimized().unwrap_or(false) || window.is_maximized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+        return;
+    };
+    if size.width < 320 || size.height < 240 {
+        return;
+    }
+    if let Ok(mut map) = sessions_map().lock() {
+        if let Some(st) = map.get_mut(label) {
+            st.last_normal_bounds = Some((pos.x, pos.y, size.width, size.height));
+        }
+    }
+}
+
+fn persist_bounds_values(
+    app: &tauri::AppHandle,
+    st: &SessionState,
+    maximized: bool,
+    minimized: bool,
+    pos: Option<tauri::PhysicalPosition<i32>>,
+    size: Option<tauri::PhysicalSize<u32>>,
+) {
+    let normal = if !minimized && !maximized {
+        match (pos, size) {
+            (Some(p), Some(s)) if s.width >= 320 && s.height >= 240 => {
+                Some((p.x, p.y, s.width, s.height))
+            }
+            _ => st.last_normal_bounds,
+        }
+    } else {
+        st.last_normal_bounds
+    };
+    if let Some((x, y, width, height)) = normal {
+        save_window_bounds_entry(
+            app,
+            &st.bounds_key,
+            SavedWindowBounds {
+                x,
+                y,
+                width,
+                height,
+                maximized,
+            },
+        );
+    }
+}
+
 #[tauri::command]
 fn get_device_aliases(app: tauri::AppHandle) -> HashMap<String, String> {
     load_aliases(&app)
@@ -359,6 +504,8 @@ async fn connect_host(
     }
 
     let label = format!("session-{}", NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed));
+    let bounds_key = normalize_bounds_key(&url);
+    let saved_bounds = load_window_bounds(&app).get(&bounds_key).cloned();
 
     let dl_app = app.clone();
     let dl_label = label.clone();
@@ -367,6 +514,7 @@ async fn connect_host(
     let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
         .title(format!("TailRemote — {title_label}"))
         .inner_size(1440.0, 900.0)
+        .visible(false)
         .background_color(tauri::window::Color(9, 12, 18, 255))
         .initialization_script(INJECT_JS)
         .on_download(move |webview, event| {
@@ -445,6 +593,32 @@ async fn connect_host(
         .build()
         .map_err(|e| e.to_string())?;
 
+    let mut initial_normal_bounds: Option<(i32, i32, u32, u32)> = None;
+    if let Some(ref b) = saved_bounds {
+        if b.width >= 320 && b.height >= 240 {
+            let _ = win.set_size(tauri::PhysicalSize::new(b.width, b.height));
+            if is_bounds_visible_on_monitors(&win, b.x, b.y, b.width, b.height) {
+                let _ = win.set_position(tauri::PhysicalPosition::new(b.x, b.y));
+                // Re-apply size in case moving to another monitor changed DPI scale.
+                let _ = win.set_size(tauri::PhysicalSize::new(b.width, b.height));
+                initial_normal_bounds = Some((b.x, b.y, b.width, b.height));
+            } else {
+                let _ = win.center();
+            }
+        }
+        if b.maximized {
+            let _ = win.maximize();
+        }
+    }
+    let _ = win.show();
+    if initial_normal_bounds.is_none() {
+        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
+            if size.width >= 320 && size.height >= 240 {
+                initial_normal_bounds = Some((pos.x, pos.y, size.width, size.height));
+            }
+        }
+    }
+
     #[cfg(target_os = "windows")]
     let raw_hwnd = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
     #[cfg(not(target_os = "windows"))]
@@ -455,9 +629,11 @@ async fn connect_host(
             label.clone(),
             SessionState {
                 url,
+                bounds_key,
                 hwnd: raw_hwnd,
                 capture_enabled: capture_on_connect,
                 swap_ctrl_win,
+                last_normal_bounds: initial_normal_bounds,
             },
         );
     }
@@ -601,6 +777,23 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
                     "quit" => {
+                        let snapshot: Vec<(String, SessionState)> = sessions_map()
+                            .lock()
+                            .ok()
+                            .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                            .unwrap_or_default();
+                        for (lbl, st) in snapshot {
+                            if let Some(w) = app.get_webview_window(&lbl) {
+                                persist_bounds_values(
+                                    app,
+                                    &st,
+                                    w.is_maximized().unwrap_or(false),
+                                    w.is_minimized().unwrap_or(false),
+                                    w.outer_position().ok(),
+                                    w.inner_size().ok(),
+                                );
+                            }
+                        }
                         let _ = std::fs::remove_dir_all(clipboard_temp_root());
                         app.exit(0);
                     }
@@ -714,6 +907,9 @@ pub fn run() {
                         );
                     }
                 }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    update_session_normal_bounds(window, &label);
+                }
                 WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
                     cleanup_session_clipboard_dir(&label);
                     let removed = sessions_map()
@@ -723,6 +919,14 @@ pub fn run() {
                     let Some(st) = removed else {
                         return;
                     };
+                    persist_bounds_values(
+                        window.app_handle(),
+                        &st,
+                        window.is_maximized().unwrap_or(false),
+                        window.is_minimized().unwrap_or(false),
+                        window.outer_position().ok(),
+                        window.inner_size().ok(),
+                    );
 
                     if st.hwnd != 0 {
                         keyhook::detach_session_window(st.hwnd);
