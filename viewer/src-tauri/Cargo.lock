@@ -2689,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "tailremote-viewer"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "core-foundation",
  "core-graphics 0.24.0",

@@ -1,6 +1,6 @@
 {
   "name": "tailremote-viewer",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Lightweight Tauri v2 desktop wrapper for TailRemote with OS-level Win/Super/Alt+Tab keyboard capture",
   "scripts": {
