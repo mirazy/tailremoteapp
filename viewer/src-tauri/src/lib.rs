@@ -418,8 +418,10 @@ fn set_device_alias(
 }
 
 #[tauri::command]
-fn get_tailscale_status() -> tailscale::TailscaleOverview {
-    tailscale::get_status()
+async fn get_tailscale_status() -> Result<tailscale::TailscaleOverview, String> {
+    tauri::async_runtime::spawn_blocking(tailscale::get_status)
+        .await
+        .map_err(|e| format!("Tailscale 상태 조회 실패: {e}"))
 }
 
 #[tauri::command]
@@ -859,6 +861,14 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    #[cfg(target_os = "windows")]
+                    if let Ok(hwnd) = window.hwnd() {
+                        use windows::Win32::Foundation::HWND;
+                        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+                        unsafe {
+                            let _ = ShowWindow(HWND(hwnd.0), SW_HIDE);
+                        }
+                    }
                 }
                 return;
             }
